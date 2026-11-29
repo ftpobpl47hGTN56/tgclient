@@ -17,12 +17,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #define TDESKTOP_ALPHA_VERSION (0ULL)
 #endif // TDESKTOP_ALLOW_CLOSED_ALPHA
 
-// used in Updater.cpp and Setup.iss for Windows
+// used in Updater.cpp and Setup.iss for Windows 
 constexpr auto AppId = "{E1224481-783C-4424-8800-B4E601026B2B}"_cs; // BearGram
 constexpr auto AppNameOld = "BearGram (Old)"_cs;
 constexpr auto AppName = "BearGram"_cs;
 constexpr auto AppFile = "BearGram"_cs;
-constexpr auto AppVersion = 7004004;
-constexpr auto AppVersionStr = "7.4.4";
+constexpr auto AppVersion = 7004006;
+constexpr auto AppVersionStr = "7.4.6";
 constexpr auto AppBetaVersion = false;
 constexpr auto AppAlphaVersion = TDESKTOP_ALPHA_VERSION;
