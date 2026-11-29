@@ -2258,12 +2258,10 @@ void ApiWrap::updatePrivacyLastSeens() {
 }
 
 void ApiWrap::clearHistory(not_null<PeerData*> peer, bool revoke) {
-	BearGram::ForgetPeer(peer); // BearGram: forget what the logger kept.
 	deleteHistory(peer, true, revoke);
 }
 
 void ApiWrap::deleteConversation(not_null<PeerData*> peer, bool revoke) {
-	BearGram::ForgetPeer(peer); // BearGram: forget what the logger kept.
 	const auto chat = peer->asChat();
 	// Leaving first hands a legacy group to its successor at once.
 	if (chat && !(revoke && chat->amCreator())) {

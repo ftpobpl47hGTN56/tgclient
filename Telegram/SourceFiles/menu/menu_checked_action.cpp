@@ -195,7 +195,17 @@ not_null<QAction*> AddCheckedAction(
 		Fn<void()> callback,
 		const style::icon *icon,
 		bool checked) {
-	auto item = base::make_unique_q<CheckedAction>(
+	return menu->addAction(
+		MakeCheckedAction(menu, text, std::move(callback), icon, checked));
+}
+
+base::unique_qptr<Ui::Menu::ItemBase> MakeCheckedAction(
+		not_null<Ui::PopupMenu*> menu,
+		const QString &text,
+		Fn<void()> callback,
+		const style::icon *icon,
+		bool checked) {
+	return base::make_unique_q<CheckedAction>(
 		menu->menu(),
 		menu->st().menu,
 		Ui::Menu::CreateAction(
@@ -204,7 +214,6 @@ not_null<QAction*> AddCheckedAction(
 			std::move(callback)),
 		icon,
 		checked);
-	return menu->addAction(std::move(item));
 }
 
 not_null<QAction*> AddActiveColorAction(

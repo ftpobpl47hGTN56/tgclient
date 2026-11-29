@@ -5,12 +5,13 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "beargram/beargram_deleted_log.h"
-
 #include "api/api_text_entities.h"
+#include "apiwrap.h"
 #include "base/timer.h"
 #include "base/unixtime.h"
 #include "beargram/beargram_settings.h"
 #include "core/application.h"
+#include "data/data_histories.h"
 #include "data/data_types.h"
 #include "data/data_peer.h"
 #include "data/data_session.h"
@@ -32,12 +33,15 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_menu_icons.h"
 
 #include <QtCore/QCoreApplication>
+#include <QtCore/QDateTime>
 #include <QtCore/QFile>
+#include <QtCore/QRegularExpression>
 #include <QtCore/QSaveFile>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
 
+#include <algorithm>
 #include <atomic>
 #include <deque>
 #include <limits>
@@ -49,9 +53,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 namespace BearGram {
 namespace {
 
-// How many raw messages of logged chats are kept in memory, so that a full
-// copy can be saved when one of them is deleted.
+// How many raw messages of logged chats are kept, so that a full copy can be
+// saved when one of them is deleted. They live in memory and are mirrored to
+// tdata/beargram_raw.json, so a restart does not lose them.
 constexpr auto kRawCacheLimit = 40000;
+constexpr auto kRawSaveDelay = crl::time(3000);
 
 struct EditVersion {
 	TimeId date = 0;
@@ -76,9 +82,10 @@ struct State {
 	// "<self>:<peer>" -> msg id -> saved copy. Saved to disk.
 	std::map<QString, std::map<int64, DeletedEntry>> deleted;
 
-	// Raw messages of logged chats received in this session. Memory only.
+	// Raw messages of logged chats, memory mirror of tdata/beargram_raw.json.
 	std::map<RawKey, QByteArray> raw;
 	std::deque<RawKey> rawOrder;
+	bool rawDirty = false;
 
 	// (self, msg) -> peer for chats with common message ids (users and
 	// basic groups): their deletions come with ids only.
@@ -91,6 +98,10 @@ struct State {
 
 [[nodiscard]] QString DeletedPath() {
 	return cWorkingDir() + u"tdata/beargram_deleted.json"_q;
+}
+
+[[nodiscard]] QString RawPath() {
+	return cWorkingDir() + u"tdata/beargram_raw.json"_q;
 }
 
 [[nodiscard]] QByteArray SerializeMessage(const MTPMessage &message) {
@@ -222,6 +233,39 @@ void LoadDeleted(State &state) {
 	}
 }
 
+void LoadRaw(State &state) {
+	auto file = QFile(RawPath());
+	if (!file.open(QIODevice::ReadOnly)) {
+		return;
+	}
+	const auto object = QJsonDocument::fromJson(file.readAll()).object();
+	const auto selfs = object.value(u"selfs"_q).toObject();
+	for (auto i = selfs.begin(); i != selfs.end(); ++i) {
+		const auto self = i.key().toULongLong();
+		const auto peers = i.value().toObject();
+		for (auto j = peers.begin(); j != peers.end(); ++j) {
+			const auto peer = j.key().toULongLong();
+			const auto messages = j.value().toObject();
+			for (auto k = messages.begin(); k != messages.end(); ++k) {
+				const auto raw = QByteArray::fromBase64(
+					k.value().toString().toLatin1());
+				if (raw.isEmpty()) {
+					continue;
+				}
+				const auto msg = k.key().toLongLong();
+				const auto key = RawKey{ self, peer, msg };
+				if (!state.raw.contains(key)) {
+					state.raw.emplace(key, raw);
+					state.rawOrder.push_back(key);
+				}
+				if (!peerIsChannel(PeerId(peer))) {
+					state.rawPeers[{ self, msg }] = peer;
+				}
+			}
+		}
+	}
+}
+
 [[nodiscard]] QString PeerKey(not_null<PeerData*> peer) {
 	return QString::number(peer->session().userId().bare)
 		+ ':'
@@ -237,6 +281,7 @@ void LoadDeleted(State &state) {
 void Load(State &state) {
 	state.loaded = true;
 	LoadDeleted(state);
+	LoadRaw(state);
 	auto file = QFile(LogPath());
 	if (!file.open(QIODevice::ReadOnly)) {
 		return;
@@ -331,6 +376,29 @@ struct LogSnapshot {
 	return QJsonDocument(object).toJson(QJsonDocument::Compact);
 }
 
+[[nodiscard]] QByteArray SerializeRaw(
+		const std::map<RawKey, QByteArray> &raw) {
+	// self -> peer -> msg -> base64.
+	auto peers = std::map<uint64, std::map<uint64, QJsonObject>>();
+	for (const auto &[key, bytes] : raw) {
+		peers[std::get<0>(key)][std::get<1>(key)]
+			[QString::number(std::get<2>(key))]
+			= QString::fromLatin1(bytes.toBase64());
+	}
+	auto selfs = QJsonObject();
+	for (const auto &[self, list] : peers) {
+		auto peerObjects = QJsonObject();
+		for (const auto &[peer, messages] : list) {
+			peerObjects.insert(QString::number(peer), messages);
+		}
+		selfs.insert(QString::number(self), peerObjects);
+	}
+	auto object = QJsonObject();
+	object.insert(u"version"_q, 1);
+	object.insert(u"selfs"_q, selfs);
+	return QJsonDocument(object).toJson(QJsonDocument::Compact);
+}
+
 // Writes go one after another; a write older than the last one is skipped.
 struct FileWriter {
 	std::mutex mutex;
@@ -363,6 +431,26 @@ void WriteFile(
 [[nodiscard]] std::shared_ptr<FileWriter> DeletedWriter() {
 	static const auto result = std::make_shared<FileWriter>();
 	return result;
+}
+
+void WriteRaw(bool async) {
+	auto &state = Instance();
+	if (!state.rawDirty) {
+		return;
+	}
+	state.rawDirty = false;
+	const auto writer = DeletedWriter();
+	const auto generation = ++writer->generation;
+	const auto path = RawPath();
+	// Raw bytes are shared, the copy is only the map keys.
+	auto snapshot = state.raw;
+	if (!async) {
+		WriteFile(writer, generation, path, SerializeRaw(snapshot));
+		return;
+	}
+	crl::async([=, snapshot = std::move(snapshot)] {
+		WriteFile(writer, generation, path, SerializeRaw(snapshot));
+	});
 }
 
 [[nodiscard]] LogSnapshot MakeLogSnapshot() {
@@ -412,6 +500,7 @@ constexpr auto kWriteDelay = crl::time(1500);
 struct PendingWrites {
 	bool log = false;
 	bool deleted = false;
+	bool raw = false;
 	base::Timer timer;
 };
 
@@ -440,6 +529,9 @@ void FlushWrites(bool async) {
 	if (base::take(pending.deleted)) {
 		WriteDeleted(async);
 	}
+	if (base::take(pending.raw)) {
+		WriteRaw(async);
+	}
 }
 
 void FlushWrites() {
@@ -462,6 +554,16 @@ void SaveDeleted() {
 	}
 }
 
+void SaveRaw() {
+	auto &state = Instance();
+	state.rawDirty = true;
+	auto &pending = Pending();
+	pending.raw = true;
+	if (!pending.timer.isActive()) {
+		pending.timer.callOnce(kWriteDelay);
+	}
+}
+
 // Saves a full copy of the message that is about to be kept as deleted.
 void SaveDeletedCopy(not_null<HistoryItem*> item) {
 	auto &state = Instance();
@@ -476,6 +578,129 @@ void SaveDeletedCopy(not_null<HistoryItem*> item) {
 		.raw = raw,
 	};
 	SaveDeleted();
+}
+
+// Remembers the raw copies of every message that is loaded in the history
+// right now. Called when logging gets turned on for a chat, so that already
+// loaded messages get full copies too.
+void BackfillLoaded(not_null<History*> history) {	auto &state = Instance();
+	auto changed = false;
+	for (const auto &block : history->blocks) {
+		for (const auto &view : block->messages) {
+			const auto item = view->data();
+			if (!item->isRegular()) {
+				continue;
+			}
+			const auto key = MakeRawKey(history->peer, item->id);
+			if (state.raw.contains(key)) {
+				continue;
+			}
+			const auto raw = SerializeMessage(BuildFallbackMessage(item));
+			state.raw.emplace(key, raw);
+			state.rawOrder.push_back(key);
+			if (!peerIsChannel(history->peer->id)) {
+				state.rawPeers[{
+					std::get<0>(key),
+					std::get<2>(key),
+				}] = std::get<1>(key);
+			}
+			changed = true;
+		}
+	}
+	if (changed) {
+		while (state.rawOrder.size() > kRawCacheLimit) {
+			const auto &old = state.rawOrder.front();
+			const auto i = state.rawPeers.find({
+				std::get<0>(old),
+				std::get<2>(old),
+			});
+			if (i != end(state.rawPeers) && i->second == std::get<1>(old)) {
+				state.rawPeers.erase(i);
+			}
+			state.raw.erase(old);
+			state.rawOrder.pop_front();
+		}
+		SaveRaw();
+	}
+}
+
+// Fetches a few pages of the chat history from the server into the raw
+// cache, so that old messages get full copies before anything is deleted.
+// The messages go through createItem -> RememberRaw and appear in the chat
+// as usual, the pages are limited to keep this cheap.
+void RequestHistoryBackfill(not_null<PeerData*> peer) {
+	if (ModeFor(peer) == LogMode::Off) {
+		return;
+	}
+	const auto history = peer->owner().history(peer);
+	if (history->loadedAtTop() && history->isEmpty()) {
+		return;
+	}
+	const auto session = &peer->session();
+	constexpr auto kPages = 4;
+	constexpr auto kPerPage = 100;
+	auto pagesLeft = std::make_shared<int>(kPages);
+	auto lastId = std::make_shared<MsgId>(MsgId());
+	const auto request = std::make_shared<mtpRequestId>(0);
+	const auto fetch = std::make_shared<Fn<void()>>();
+	*fetch = [=] {
+	  const auto offsetId = *lastId;
+		const auto type = Data::Histories::RequestType::History;
+		*request = history->owner().histories().sendRequest(
+			history,
+			type,
+			[=](Fn<void()> finish) {
+				return session->api().request(MTPmessages_GetHistory(
+					peer->input(),
+					MTP_int(offsetId.bare),
+					MTP_int(0), // offset_date
+					MTP_int(0), // add_offset
+					MTP_int(kPerPage),
+					MTP_int(0), // max_id
+					MTP_int(0), // min_id
+					MTP_long(0) // hash
+				)).done([=](const MTPmessages_Messages &result) {
+					*request = 0;
+					auto messages = QVector<MTPMessage>();
+					
+					auto lowId = MsgId(0);
+
+					result.match([&](const MTPDmessages_messagesNotModified&) {
+					  }, [&](const auto& data) {
+						history->owner().processUsers(data.vusers());
+						history->owner().processChats(data.vchats());
+						messages = data.vmessages().v;
+						});
+
+					  for (const auto& message : messages) {
+						if (message.type() == mtpc_message) {
+						  const auto id = IdFromMessage(message);
+						  if (!lowId || id < lowId) {   // если !lowId не компилируется: lowId.bare == 0
+							lowId = id;
+						  }
+						}
+					  }
+
+					// Going through History keeps the chat consistent:
+					// everything new is remembered and shown as usual.
+					history->addOlderSlice(messages);
+					const auto reachedTop = messages.isEmpty()
+						|| history->loadedAtTop();
+					
+					if (--*pagesLeft > 0 && !reachedTop && lowId.bare != 0) {
+					  *lastId = lowId;
+					  (*fetch)();
+					}
+						else {
+						finish();
+					}
+				}).fail([=] {
+					*request = 0;
+					finish();
+				}).send();
+			});
+	  };
+	(*fetch)();
 }
 
 } // namespace
@@ -504,28 +729,32 @@ bool IsTracked(not_null<PeerData*> peer) {
 bool ToggleTracked(not_null<PeerData*> peer) {
 	auto &state = Instance();
 	const auto key = PeerKey(peer);
+	auto turnedOn = false;
 	switch (ModeFor(peer)) {
 	case LogMode::Selected:
 		if (!state.selected.remove(key)) {
 			state.selected.emplace(key);
+			turnedOn = true;
 		}
 		break;
 	case LogMode::AllExcept:
 		if (!state.except.remove(key)) {
 			state.except.emplace(key);
+		} else {
+			turnedOn = true;
 		}
 		break;
 	case LogMode::Off:
 		return false;
 	}
 	Save();
+	if (turnedOn) {
+		if (const auto history = peer->owner().historyLoaded(peer)) {
+			BackfillLoaded(history);
+		}
+		RequestHistoryBackfill(peer);
+	}
 	return IsTracked(peer);
-}
-
-QString TrackMenuText(not_null<PeerData*> peer) {
-	return IsTracked(peer)
-		? u"Сохранять удалённые: вкл"_q
-		: u"Сохранять удалённые: выкл"_q;
 }
 
 bool KeepDeleted(not_null<HistoryItem*> item) {
@@ -572,6 +801,7 @@ void RememberRaw(not_null<PeerData*> peer, const MTPMessage &message) {
 		state.raw.erase(old);
 		state.rawOrder.pop_front();
 	}
+	SaveRaw();
 }
 
 void KeepDeletedById(
@@ -827,6 +1057,8 @@ void AddEditHistoryAction(
 void ForgetPeer(not_null<PeerData*> peer) {
 	auto &state = Instance();
 	const auto prefix = PeerKey(peer) + ':';
+	const auto self = uint64(peer->session().userId().bare);
+	const auto bare = uint64(peer->id.value);
 	auto changed = false;
 	for (auto i = begin(state.edits); i != end(state.edits);) {
 		if (i->first.startsWith(prefix)) {
@@ -842,6 +1074,35 @@ void ForgetPeer(not_null<PeerData*> peer) {
 		} else {
 			++i;
 		}
+	}
+	auto rawErased = false;
+	for (auto i = state.raw.lower_bound(
+			RawKey{ self, bare, std::numeric_limits<int64>::min() })
+		; i != end(state.raw)
+			&& std::get<0>(i->first) == self
+			&& std::get<1>(i->first) == bare
+		;) {
+		i = state.raw.erase(i);
+		rawErased = true;
+	}
+	state.rawOrder.erase(
+		std::remove_if(
+			begin(state.rawOrder),
+			end(state.rawOrder),
+			[&](const RawKey &key) {
+				return (std::get<0>(key) == self)
+					&& (std::get<1>(key) == bare);
+			}),
+		end(state.rawOrder));
+	for (auto i = begin(state.rawPeers); i != end(state.rawPeers);) {
+		if ((i->first.first == self) && (i->second == bare)) {
+			i = state.rawPeers.erase(i);
+		} else {
+			++i;
+		}
+	}
+	if (rawErased) {
+		SaveRaw();
 	}
 	if (changed) {
 		Save();
@@ -898,6 +1159,10 @@ void ClearAll() {
 	const auto kept = base::take(state.kept);
 	state.edits.clear();
 	state.deleted.clear();
+	state.raw.clear();
+	state.rawOrder.clear();
+	state.rawPeers.clear();
+	state.rawDirty = true;
 	Save();
 	SaveDeleted();
 	FlushWrites();
@@ -926,6 +1191,126 @@ void ClearAll() {
 			item->destroy();
 		}
 	}
+}
+
+[[nodiscard]] QString PeerName(not_null<PeerData*> peer) {
+	return peer->name();
+}
+
+QByteArray ExportPeer(not_null<PeerData*> peer) {
+	const auto &state = Instance();
+	const auto peerKey = PeerKey(peer);
+	auto messages = QJsonArray();
+	if (const auto i = state.deleted.find(peerKey); i != end(state.deleted)) {
+		for (const auto &[id, entry] : i->second) {
+			auto value = QJsonObject();
+			value.insert(u"at"_q, qint64(entry.deletedAt));
+			value.insert(u"layer"_q, entry.layer);
+			value.insert(
+				u"raw"_q,
+				QString::fromLatin1(entry.raw.toBase64()));
+			messages.push_back(value);
+		}
+	}
+	auto edits = QJsonObject();
+	const auto prefix = peerKey + ':';
+	for (auto i = state.edits.lower_bound(prefix)
+		; i != end(state.edits) && i->first.startsWith(prefix)
+		; ++i) {
+		const auto id = i->first.mid(prefix.size());
+		auto list = QJsonArray();
+		for (const auto &version : i->second) {
+			auto entry = QJsonObject();
+			entry.insert(u"date"_q, qint64(version.date));
+			entry.insert(u"text"_q, version.text);
+			list.push_back(entry);
+		}
+		edits.insert(id, list);
+	}
+	auto object = QJsonObject();
+	object.insert(u"version"_q, 1);
+	object.insert(u"kind"_q, u"beargram-chat-log"_q);
+	object.insert(u"self"_q, qint64(peer->session().userId().bare));
+	object.insert(u"peer"_q, qint64(peer->id.value));
+	object.insert(u"name"_q, PeerName(peer));
+	object.insert(u"messages"_q, messages);
+	object.insert(u"edits"_q, edits);
+	return QJsonDocument(object).toJson(QJsonDocument::Compact);
+}
+
+QString ExportSuggestedName(not_null<PeerData*> peer) {
+	const auto stamp = QDateTime::currentDateTime().toString(
+		u"yyyy-MM-dd_HH-mm"_q);
+	auto safe = PeerName(peer);
+	safe.remove(QRegularExpression(u"[^\\p{L}\\p{N}_ -]"_q));
+	safe = safe.trimmed();
+	if (safe.isEmpty()) {
+		safe = u"chat"_q;
+	}
+	return u"beargram_%1_%2.json"_q.arg(safe, stamp);
+}
+
+bool ImportPeer(
+		not_null<Main::Session*> session,
+		const QByteArray &content) {
+	const auto object = QJsonDocument::fromJson(content).object();
+	if (object.value(u"kind"_q).toString() != u"beargram-chat-log"_q) {
+		return false;
+	}
+	const auto self = qint64(session->userId().bare);
+	const auto peerValue = object.value(u"peer"_q);
+	if (object.value(u"self"_q).toInteger() != self
+		|| !peerValue.isDouble()) {
+		return false;
+	}
+	const auto peerId = PeerId(peerValue.toInteger());
+	const auto peer = session->data().peerLoaded(peerId);
+	if (!peer) {
+		return false;
+	}
+	auto &state = Instance();
+	const auto peerKey = PeerKey(peer);
+	auto &list = state.deleted[peerKey];
+	auto imported = 0;
+	for (const auto &value : object.value(u"messages"_q).toArray()) {
+		const auto entry = value.toObject();
+		const auto raw = QByteArray::fromBase64(
+			entry.value(u"raw"_q).toString().toLatin1());
+		if (raw.isEmpty()) {
+			continue;
+		}
+		const auto message = ParseMessage(raw);
+		if (!message) {
+			continue;
+		}
+		const auto id = int64(IdFromMessage(*message).bare);
+		if (!id) {
+			continue;
+		}
+		list[id] = DeletedEntry{
+			.deletedAt = TimeId(entry.value(u"at"_q).toInteger()),
+			.layer = int(entry.value(u"layer"_q).toInt()),
+			.raw = raw,
+		};
+		state.kept.emplace(peerKey + ':' + QString::number(id));
+		++imported;
+	}
+	for (auto i = object.value(u"edits"_q).toObject().begin()
+		; i != object.value(u"edits"_q).toObject().end()
+		; ++i) {
+		const auto key = peerKey + ':' + i.key();
+		auto &versions = state.edits[key];
+		for (const auto &value : i.value().toArray()) {
+			const auto entry = value.toObject();
+			versions.push_back({
+				.date = TimeId(entry.value(u"date"_q).toInteger()),
+				.text = entry.value(u"text"_q).toString(),
+			});
+		}
+	}
+	Save();
+	SaveDeleted();
+	return imported > 0;
 }
 
 } // namespace BearGram

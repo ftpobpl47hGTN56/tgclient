@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #pragma once
 
 #include "base/basic_types.h"
+#include "base/unique_qptr.h"
 #include "ui/style/style_core_types.h"
 
 class QAction;
@@ -16,9 +17,22 @@ namespace Ui {
 class PopupMenu;
 } // namespace Ui
 
+namespace Ui::Menu {
+class ItemBase;
+} // namespace Ui::Menu
+
 namespace Menu {
 
 not_null<QAction*> AddCheckedAction(
+	not_null<Ui::PopupMenu*> menu,
+	const QString &text,
+	Fn<void()> callback,
+	const style::icon *icon,
+	bool checked);
+
+// The same item, but not added to the menu yet: for the Args::make
+// callbacks, where the caller receives the PopupMenu itself.
+[[nodiscard]] base::unique_qptr<Ui::Menu::ItemBase> MakeCheckedAction(
 	not_null<Ui::PopupMenu*> menu,
 	const QString &text,
 	Fn<void()> callback,

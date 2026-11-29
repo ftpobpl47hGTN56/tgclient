@@ -44,7 +44,6 @@ enum class LogMode {
 [[nodiscard]] bool IsTracked(not_null<PeerData*> peer);
 [[nodiscard]] LogMode ModeFor(not_null<PeerData*> peer);
 bool ToggleTracked(not_null<PeerData*> peer);
-[[nodiscard]] QString TrackMenuText(not_null<PeerData*> peer);
 
 // Returns true if the item is kept (then it must not be destroyed).
 bool KeepDeleted(not_null<HistoryItem*> item);
@@ -73,7 +72,8 @@ void RestoreKept(not_null<History*> history);
 void RecordEdit(not_null<HistoryItem*> item, const QString &newText);
 
 // Remembers the raw message as it came from the server, so that a full copy
-// can be saved if the message gets deleted. Kept in memory only.
+// can be saved if the message gets deleted. Mirrored to
+// tdata/beargram_raw.json, so restarts keep it.
 void RememberRaw(not_null<PeerData*> peer, const MTPMessage &message);
 
 // Adds the saved deleted messages that belong to the range of this slice.
@@ -101,5 +101,15 @@ void ClearPeer(not_null<PeerData*> peer);
 
 // Destroys all kept deleted messages and erases the edit history.
 void ClearAll();
+
+// Serializes everything saved for one chat (deleted copies and edit
+// history) into a JSON document, so a chat can be moved or backed up.
+[[nodiscard]] QByteArray ExportPeer(not_null<PeerData*> peer);
+// The file for FileDialog::GetWritePath, with a readable name.
+[[nodiscard]] QString ExportSuggestedName(not_null<PeerData*> peer);
+// Reads a document made by ExportPeer. Returns false if it is not one.
+bool ImportPeer(
+	not_null<Main::Session*> session,
+	const QByteArray &content);
 
 } // namespace BearGram

@@ -15,6 +15,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "beargram/beargram_wallpapers.h"
 #include "base/call_delayed.h"
 #include "menu/menu_check_item.h"
+#include "menu/menu_checked_action.h"
 #include "menu/menu_mark_as_read.h"
 #include "boxes/about_box.h"
 #include "boxes/share_box.h"
@@ -55,6 +56,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/peers/edit_contact_box.h"
 #include "boxes/peers/prepare_short_info_box.h"
 #include "calls/calls_instance.h"
+#include "core/file_utilities.h"
 #include "inline_bots/bot_attach_web_view.h" // InlineBots::PeerType.
 #include "ui/toast/toast.h"
 #include "ui/text/format_values.h"
@@ -148,6 +150,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_wallet.h"
 
 #include <QAction>
+#include <QDir>
 #include <QtWidgets/QApplication>
 
 namespace Window {
@@ -1193,38 +1196,97 @@ void Filler::addBearGramLogToggle() {
 	}
 	const auto peer = _peer;
 	const auto controller = _controller;
-	_addAction(BearGram::TrackMenuText(peer), [=] {
-		const auto tracked = BearGram::ToggleTracked(peer);
-		controller->showToast(tracked
-			? u"Удалённые сообщения этого чата будут сохраняться"_q
-			: u"Удалённые сообщения этого чата не сохраняются"_q);
-	}, &st::menuIconArchive);
+	_addAction({ .make = [=](not_null<Ui::PopupMenu*> menu) {
+		return Menu::MakeCheckedAction(
+			menu,
+			u"Сохранять удалённые"_q,
+			[=] {
+				const auto tracked = BearGram::ToggleTracked(peer);
+				controller->showToast(tracked
+					? u"Удалённые сообщения этого чата сохраняются, включая "
+						"медиа"_q
+					: u"Удалённые сообщения этого чата не сохраняются"_q);
+			},
+			&st::menuIconArchive,
+			BearGram::IsTracked(peer));
+	} });
 
 	// Erasing what was saved for this chat without going to settings.
+	// Erasing what was saved for this chat without going to settings.
 	const auto size = BearGram::SavedSize(peer);
-	_addAction(
+	if (size > 0) {
+	  _addAction(
 		u"Очистить сохранённое · "_q + Ui::FormatSizeText(size),
 		[=] {
-			if (!BearGram::SavedSize(peer)) {
-				controller->showToast(
-					u"Для этого чата ничего не сохранено"_q);
-				return;
-			}
-			controller->show(Ui::MakeConfirmBox({
-				.text = u"Удалить сохранённые удалённые сообщения и "
-					"историю правок этого чата? Они исчезнут с этого "
-					"устройства, на сервере ничего не изменится."_q,
-				.confirmed = [=](Fn<void()> close) {
-					BearGram::ClearPeer(peer);
-					close();
-					controller->showToast(
-						u"Сохранённая переписка очищена"_q);
-				},
-				.confirmText = u"Очистить"_q,
-				.confirmStyle = &st::attentionBoxButton,
+		  controller->show(Ui::MakeConfirmBox({
+			  .text = u"Удалить сохранённые удалённые сообщения и "
+				  "историю правок этого чата? Они исчезнут с этого "
+				  "устройства, на сервере ничего не изменится."_q,
+			  .confirmed = [=](Fn<void()> close) {
+				  BearGram::ClearPeer(peer);
+				  close();
+				  controller->showToast(
+					  u"Сохранённая переписка очищена"_q);
+			  },
+			  .confirmText = u"Очистить"_q,
+			  .confirmStyle = &st::attentionBoxButton,
 			}));
 		},
 		&st::menuIconClear);
+	}
+
+	_addAction(u"Экспорт переписки (JSON)"_q, [=] {
+	  if (BearGram::SavedSize(peer) <= 0) {
+		controller->showToast(
+		  u"Для этого чата ничего не сохранено."_q);
+		return;
+	  }
+	  FileDialog::GetWritePath(
+		QPointer<QWidget>(controller->widget().get()),
+		u"Экспорт переписки BearGram"_q,
+		u"Переписка BearGram (*.json);;Все файлы (*.*)"_q,
+		QDir::homePath() + '/'
+		+ BearGram::ExportSuggestedName(peer),
+		[=](QString&& path) {
+		  const auto data = BearGram::ExportPeer(peer);
+		  auto file = QFile(path);
+		  const auto ok = file.open(
+			QIODevice::WriteOnly | QIODevice::Truncate)
+			&& (file.write(data) == data.size());
+		  controller->showToast(ok
+			? u"Сохранено: %1"_q.arg(
+			  QDir::toNativeSeparators(path))
+			: u"Не удалось записать файл."_q);
+		});
+	  }, &st::menuIconExport);
+
+	_addAction(u"Импорт переписки (JSON)"_q, [=] {
+	  FileDialog::GetOpenPath(
+		QPointer<QWidget>(controller->widget().get()),
+		u"Импорт переписки BearGram"_q,
+			u"Переписка BearGram (*.json);;Все файлы (*.*)"_q,
+			[=](FileDialog::OpenResult &&result) {
+				auto content = QByteArray();
+				if (!result.paths.isEmpty()) {
+					auto file = QFile(result.paths.front());
+					if (file.open(QIODevice::ReadOnly)) {
+						content = file.readAll();
+					}
+				}
+				if (content.isEmpty()) {
+					controller->showToast(
+						u"Файл пустой или не читается."_q);
+					return;
+				}
+				const auto imported = BearGram::ImportPeer(
+					&peer->session(),
+					content);
+				controller->showToast(imported
+					? u"Сохранённые сообщения импортированы"_q
+					: u"Это не файл переписки BearGram этого аккаунта, "
+						"или чат не найден."_q);
+			});
+	}, &st::menuIconImportTheme);
 }
 
 void Filler::addBearGramWallpaper() {
