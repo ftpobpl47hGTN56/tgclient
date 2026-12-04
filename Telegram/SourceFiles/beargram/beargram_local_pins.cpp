@@ -39,10 +39,11 @@ struct Account {
 struct State {
 	bool loaded = false;
 	base::flat_map<uint64, Account> accounts;
-	base::flat_set<Main::Session*> scheduled;
-	base::flat_set<PeerId> requested;
-	base::flat_map<PeerId, int> attempts;
-	base::flat_set<Main::Session*> merged;
+	base::flat_set<uint64> scheduled;
+	base::flat_map<uint64, base::flat_set<PeerId>> requested;
+	base::flat_map<uint64, base::flat_map<PeerId, int>> attempts;
+	base::flat_set<uint64> merged;
+	base::flat_set<uint64> tracked;
 };
 
 // Stop asking the server about a peer after this many failures.
@@ -177,6 +178,22 @@ void Save(const State &state) {
 	return QString();
 }
 
+void TrackSession(not_null<Main::Session*> session) {
+	auto &state = Instance();
+	const auto userId = session->userId().bare;
+	if (!state.tracked.emplace(userId).second) {
+		return;
+	}
+	session->lifetime().add([userId] {
+		auto &state = Instance();
+		state.scheduled.remove(userId);
+		state.merged.remove(userId);
+		state.tracked.remove(userId);
+		state.requested.remove(userId);
+		state.attempts.remove(userId);
+	});
+}
+
 [[nodiscard]] uint64 AccessHash(not_null<PeerData*> peer) {
 	if (const auto user = peer->asUser()) {
 		return user->accessHash();
@@ -201,8 +218,10 @@ void Save(const State &state) {
 void RequestPeers(
 		not_null<Main::Session*> session,
 		const std::vector<std::pair<PeerId, uint64>> &peers) {
+	TrackSession(session);
 	auto &state = Instance();
-	auto &requested = state.requested;
+	const auto userId = session->userId().bare;
+	auto &requested = state.requested[userId];
 	auto ids = std::vector<PeerId>();
 	auto list = QVector<MTPInputDialogPeer>();
 	for (const auto &[id, hash] : peers) {
@@ -256,17 +275,32 @@ void RequestPeers(
 					}, [](const auto &) {});
 				}
 			});
-			Instance().attempts.remove(peerId);
+			auto &state = Instance();
+			if (const auto i = state.attempts.find(userId);
+					i != end(state.attempts)) {
+				i->second.remove(peerId);
+				if (i->second.empty()) {
+					state.attempts.remove(userId);
+				}
+			}
 			ScheduleMerge(strong);
 		}).fail([=](const MTP::Error &) {
 			auto &state = Instance();
-			const auto j = state.attempts.find(peerId);
-			const auto next = (j == end(state.attempts)) ? 1 : j->second + 1;
+			if (!state.tracked.contains(userId)) {
+				return;
+			}
+			auto &requested = state.requested[userId];
+			const auto i = state.attempts.find(userId);
+			auto &attempts = (i == end(state.attempts))
+				? state.attempts[userId]
+				: i->second;
+			const auto j = attempts.find(peerId);
+			const auto next = (j == end(attempts)) ? 1 : j->second + 1;
 			if (next >= kMaxPeerAttempts) {
 				return;
 			}
-			state.attempts[peerId] = next;
-			state.requested.remove(peerId);
+			attempts[peerId] = next;
+			requested.remove(peerId);
 		}).send();
 	}
 }
@@ -370,7 +404,7 @@ void RememberOrder(not_null<Main::Session*> session, Data::Folder *folder) {
 	auto &stored = account.order[FolderIndex(folder)];
 	// The list in the UI is still the short server one, the merge hasn't
 	// restored the stored order yet: don't overwrite it with this.
-	const auto restored = state.merged.contains(session.get());
+	const auto restored = state.merged.contains(session->userId().bare);
 	if (!restored && !stored.empty() && names.size() < stored.size()) {
 		return;
 	}
@@ -381,15 +415,17 @@ void RememberOrder(not_null<Main::Session*> session, Data::Folder *folder) {
 }
 
 void ScheduleMerge(not_null<Main::Session*> session) {
-	auto &scheduled = Instance().scheduled;
-	if (scheduled.contains(session.get())) {
+	TrackSession(session);
+	auto &state = Instance();
+	const auto userId = session->userId().bare;
+	if (state.scheduled.contains(userId)) {
 		return;
 	}
-	scheduled.emplace(session.get());
+	state.scheduled.emplace(userId);
 	const auto weak = base::make_weak(session);
-	const auto raw = session.get();
 	crl::on_main([=] {
-		Instance().scheduled.remove(raw);
+		auto &state = Instance();
+		state.scheduled.remove(userId);
 		const auto strong = weak.get();
 		if (!strong) {
 			return;
@@ -399,7 +435,7 @@ void ScheduleMerge(not_null<Main::Session*> session) {
 				Data::Folder::kId)) {
 			Merge(strong, archive);
 		}
-		Instance().merged.emplace(raw);
+		state.merged.emplace(userId);
 	});
 }
 

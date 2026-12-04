@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/history.h"
 
 #include "beargram/beargram_deleted_log.h"
+#include "beargram/beargram_local_pins.h"
 
 #include "history/view/history_view_element.h"
 #include "history/view/history_view_item_preview.h"
@@ -2679,6 +2680,10 @@ void History::applyPinnedUpdate(const MTPDupdateDialogPinned &data) {
 		} else {
 			clearFolder();
 		}
+	}
+	if (data.is_pinned() && BearGram::LocalPins::IsLocal(this)) {
+		BearGram::LocalPins::ScheduleMerge(&session());
+		return;
 	}
 	owner().setChatPinned(this, FilterId(), data.is_pinned());
 }
