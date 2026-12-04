@@ -847,6 +847,9 @@ void RestoreKept(not_null<History*> history) {
 	// that has nothing on the server.
 	InjectDeleted(history, slice, true);
 	if (!slice.isEmpty()) {
+		if (!history->inChatList()) {
+			history->addToChatList(0, history->owner().chatsListFor(history));
+		}
 		history->addOlderSlice(slice);
 	}
 }
@@ -1132,6 +1135,27 @@ int64 SavedSize(not_null<PeerData*> peer) {
 	return result;
 }
 
+bool HasExportData(not_null<PeerData*> peer) {
+	auto &state = Instance();
+	const auto peerKey = PeerKey(peer);
+	if (state.deleted.contains(peerKey)) {
+		return true;
+	}
+	const auto prefix = peerKey + ':';
+	for (auto i = state.edits.lower_bound(prefix)
+		; i != end(state.edits) && i->first.startsWith(prefix)
+		; ++i) {
+		return true;
+	}
+	const auto self = uint64(peer->session().userId().bare);
+	const auto bare = uint64(peer->id.value);
+	const auto i = state.raw.lower_bound(
+		RawKey{ self, bare, std::numeric_limits<int64>::min() });
+	return i != end(state.raw)
+		&& std::get<0>(i->first) == self
+		&& std::get<1>(i->first) == bare;
+}
+
 void ClearPeer(not_null<PeerData*> peer) {
 	auto &state = Instance();
 	const auto prefix = PeerKey(peer) + ':';
@@ -1200,17 +1224,40 @@ void ClearAll() {
 QByteArray ExportPeer(not_null<PeerData*> peer) {
 	const auto &state = Instance();
 	const auto peerKey = PeerKey(peer);
+	const auto self = uint64(peer->session().userId().bare);
+	const auto bare = uint64(peer->id.value);
 	auto messages = QJsonArray();
-	if (const auto i = state.deleted.find(peerKey); i != end(state.deleted)) {
-		for (const auto &[id, entry] : i->second) {
+	const auto deletedIt = state.deleted.find(peerKey);
+	if (deletedIt != end(state.deleted)) {
+		for (const auto &[id, entry] : deletedIt->second) {
 			auto value = QJsonObject();
 			value.insert(u"at"_q, qint64(entry.deletedAt));
 			value.insert(u"layer"_q, entry.layer);
+			value.insert(u"deleted"_q, true);
 			value.insert(
 				u"raw"_q,
 				QString::fromLatin1(entry.raw.toBase64()));
 			messages.push_back(value);
 		}
+	}
+	for (auto i = state.raw.lower_bound(
+			RawKey{ self, bare, std::numeric_limits<int64>::min() })
+		; i != end(state.raw)
+			&& std::get<0>(i->first) == self
+			&& std::get<1>(i->first) == bare
+		; ++i) {
+		const auto id = std::get<2>(i->first);
+		if (deletedIt != end(state.deleted)
+			&& deletedIt->second.contains(id)) {
+			continue;
+		}
+		auto value = QJsonObject();
+		value.insert(u"layer"_q, int(MTP::details::kCurrentLayer));
+		value.insert(u"deleted"_q, false);
+		value.insert(
+			u"raw"_q,
+			QString::fromLatin1(i->second.toBase64()));
+		messages.push_back(value);
 	}
 	auto edits = QJsonObject();
 	const auto prefix = peerKey + ':';
@@ -1272,6 +1319,7 @@ bool ImportPeer(
 	const auto peerKey = PeerKey(peer);
 	auto &list = state.deleted[peerKey];
 	auto imported = 0;
+	auto rawChanged = false;
 	for (const auto &value : object.value(u"messages"_q).toArray()) {
 		const auto entry = value.toObject();
 		const auto raw = QByteArray::fromBase64(
@@ -1287,17 +1335,42 @@ bool ImportPeer(
 		if (!id) {
 			continue;
 		}
-		list[id] = DeletedEntry{
-			.deletedAt = TimeId(entry.value(u"at"_q).toInteger()),
-			.layer = int(entry.value(u"layer"_q).toInt()),
-			.raw = raw,
-		};
+		const auto deleted = entry.value(u"deleted"_q).toBool(true);
+		if (deleted) {
+			list[id] = DeletedEntry{
+				.deletedAt = TimeId(entry.value(u"at"_q).toInteger()),
+				.layer = int(entry.value(u"layer"_q).toInt()),
+				.raw = raw,
+			};
+		} else {
+			const auto key = RawKey{
+				uint64(session->userId().bare),
+				uint64(peer->id.value),
+				id,
+			};
+			if (const auto i = state.raw.find(key); i != end(state.raw)) {
+				i->second = raw;
+			} else {
+				state.raw.emplace(key, raw);
+				state.rawOrder.push_back(key);
+				if (!peerIsChannel(peer->id)) {
+					state.rawPeers[{
+						std::get<0>(key),
+						std::get<2>(key),
+					}] = std::get<1>(key);
+				}
+			}
+			rawChanged = true;
+		}
 		state.kept.emplace(peerKey + ':' + QString::number(id));
 		++imported;
 	}
-	for (auto i = object.value(u"edits"_q).toObject().begin()
-		; i != object.value(u"edits"_q).toObject().end()
-		; ++i) {
+	if (rawChanged) {
+		state.rawDirty = true;
+		SaveRaw();
+	}
+	const auto edits = object.value(u"edits"_q).toObject();
+	for (auto i = edits.begin(); i != edits.end(); ++i) {
 		const auto key = peerKey + ':' + i.key();
 		auto &versions = state.edits[key];
 		for (const auto &value : i.value().toArray()) {

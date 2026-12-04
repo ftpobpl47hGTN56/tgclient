@@ -1236,7 +1236,7 @@ void Filler::addBearGramLogToggle() {
 	}
 
 	_addAction(u"Экспорт переписки (JSON)"_q, [=] {
-	  if (BearGram::SavedSize(peer) <= 0) {
+	  if (!BearGram::HasExportData(peer)) {
 		controller->showToast(
 		  u"Для этого чата ничего не сохранено."_q);
 		return;

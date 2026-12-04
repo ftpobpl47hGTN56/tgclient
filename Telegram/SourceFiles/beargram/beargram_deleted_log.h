@@ -95,6 +95,10 @@ void ForgetPeer(not_null<PeerData*> peer);
 // What is saved for the chat: deleted copies and edit history, in bytes.
 [[nodiscard]] int64 SavedSize(not_null<PeerData*> peer);
 
+// Whether an export would contain anything: deleted copies, edit history
+// or raw copies of the messages of this session.
+[[nodiscard]] bool HasExportData(not_null<PeerData*> peer);
+
 // "Очистить сохранённое" in the chat menu: everything saved for this chat
 // is erased and its kept deleted messages disappear from it.
 void ClearPeer(not_null<PeerData*> peer);
