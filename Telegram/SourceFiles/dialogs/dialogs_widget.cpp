@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "beargram/beargram_chat_selection.h"
 #include "beargram/beargram_counters.h"
+#include "beargram/beargram_settings.h"
 
 #include "beargram/beargram_updates.h"
 #include "ui/basic_click_handlers.h"
@@ -273,9 +274,15 @@ Widget::Widget(
 	};
 	using OverscrollType = Ui::ElasticScroll::OverscrollType;
 	_scroll->setOverscrollTypes(
-		_stories ? OverscrollType::Virtual : OverscrollType::Real,
+		(!_stories || BearGram::Current().hideStories)
+			? OverscrollType::Real
+			: OverscrollType::Virtual,
 		OverscrollType::Real);
-	_scroll->setOverscrollPullDistances(st::dialogsStoriesFull.height, 0);
+	if (!_stories || BearGram::Current().hideStories) {
+		_scroll->setOverscrollPullDistances(0, 0);
+	} else {
+		_scroll->setOverscrollPullDistances(st::dialogsStoriesFull.height, 0);
+	}
 	_innerList = _scroll->setOwnedWidget(
 		object_ptr<Ui::VerticalLayout>(this));
 	if (_layout != Layout::Child) {
@@ -1723,6 +1730,19 @@ void Widget::setupStories() {
 		updateStoriesVisibility();
 	}, lifetime());
 
+	BearGram::Changes(
+	) | rpl::on_next([=] {
+		if (!BearGram::Current().hideStories) {
+			_scroll->setOverscrollPullDistances(
+				st::dialogsStoriesFull.height,
+				0);
+		}
+		if (BearGram::Current().hideStories) {
+			storiesExplicitCollapse();
+		}
+		updateStoriesVisibility();
+	}, lifetime());
+
 	_stories->widthValue() | rpl::on_next([=] {
 		updateTopBarActionsPosition();
 	}, lifetime());
@@ -2911,6 +2931,7 @@ void Widget::updateStoriesVisibility(anim::type animated) {
 		|| (widthAnimation && _openedFolder)
 		|| _childList
 		|| _stories->empty()
+		|| BearGram::Current().hideStories
 		|| (pulledDown && hiddenAnimated);
 	const auto hidden = hiddenInstant || hiddenAnimated;
 	const auto changed = (_stories->toggledHidden() != hidden);
@@ -4667,6 +4688,7 @@ void Widget::updateTopBarActionsVisibility(anim::type animated) {
 		|| !session().data().stories().sourcesKnown(
 			Data::StorySourcesList::NotHidden)
 		|| !Media::Stories::CanPostStory(session().user())
+		|| BearGram::Current().hideStories
 		|| Stories::AddStoryButtonHidden();
 	const auto lockWaitsForSuggestions = storyHiddenInstant
 		&& !hasStories

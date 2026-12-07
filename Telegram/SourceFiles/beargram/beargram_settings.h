@@ -6,6 +6,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include "rpl/producer.h"
+
 namespace BearGram {
 
 struct Settings {
@@ -16,6 +18,7 @@ struct Settings {
 	bool hideAdPosts = true;
 	bool hideNoCommentsPosts = true;
 	bool hideSponsored = false;
+	bool hideStories = true;
 	int maxAccounts = 100;
 	// Deleted messages logger, see BearGram::LogMode.
 	int logPrivateMode = 1;
@@ -28,5 +31,6 @@ inline constexpr auto kMaxAccountsLimit = 100;
 
 [[nodiscard]] const Settings &Current();
 void Update(Fn<void(Settings&)> change);
+[[nodiscard]] rpl::producer<> Changes();
 
 } // namespace BearGram

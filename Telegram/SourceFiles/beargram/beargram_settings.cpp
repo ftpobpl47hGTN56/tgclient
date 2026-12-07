@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "beargram/beargram_settings.h"
 
 #include "settings.h"
+#include "rpl/event_stream.h"
 
 #include <QtCore/QFile>
 #include <QtCore/QJsonDocument>
@@ -49,6 +50,8 @@ constexpr auto kMaxLines = 200;
 		result.collapsedPreviewLines);
 	result.hideSponsored = object.value(
 		u"hideSponsored"_q).toBool(result.hideSponsored);
+	result.hideStories = object.value(
+		u"hideStories"_q).toBool(result.hideStories);
 	result.maxAccounts = std::clamp(
 		object.value(u"maxAccounts"_q).toInt(result.maxAccounts),
 		1,
@@ -84,6 +87,7 @@ void Save(const Settings &settings) {
 		u"collapsedPreviewLines"_q,
 		settings.collapsedPreviewLines);
 	object.insert(u"hideSponsored"_q, settings.hideSponsored);
+	object.insert(u"hideStories"_q, settings.hideStories);
 	object.insert(u"maxAccounts"_q, settings.maxAccounts);
 	object.insert(u"logPrivateMode"_q, settings.logPrivateMode);
 	object.insert(u"logGroupsMode"_q, settings.logGroupsMode);
@@ -99,6 +103,11 @@ void Save(const Settings &settings) {
 	return instance;
 }
 
+[[nodiscard]] rpl::event_stream<> &ChangesStream() {
+	static rpl::event_stream<> stream;
+	return stream;
+}
+
 } // namespace
 
 const Settings &Current() {
@@ -112,6 +121,11 @@ void Update(Fn<void(Settings&)> change) {
 		settings.collapsedPreviewLines,
 		settings.collapseAfterLines);
 	Save(settings);
+	ChangesStream().fire({});
+}
+
+rpl::producer<> Changes() {
+	return ChangesStream().events();
 }
 
 } // namespace BearGram

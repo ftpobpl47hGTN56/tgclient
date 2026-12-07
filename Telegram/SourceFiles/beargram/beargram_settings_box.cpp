@@ -195,6 +195,23 @@ void SettingsBox(not_null<Ui::GenericBox*> box) {
 			"а не аккаунта. Включайте на своё усмотрение."_q));
 
 	Ui::AddSkip(container);
+	Ui::AddSubsectionTitle(container, rpl::single(u"Истории"_q));
+	AddToggle(
+		container,
+		u"Скрывать истории (кружки) над списком чатов"_q,
+		current.hideStories,
+		[](bool enabled) {
+			Update([&](Settings &settings) {
+				settings.hideStories = enabled;
+			});
+		});
+	Ui::AddSkip(container);
+	Ui::AddDividerText(
+		container,
+		rpl::single(u"Прячет ленту кружков над списком чатов и кнопку "
+			"«добавить историю». Применяется сразу во всех открытых списках."_q));
+
+	Ui::AddSkip(container);
 	Ui::AddSubsectionTitle(container, rpl::single(u"Аккаунты"_q));
 	AddIntSlider(
 		container,
