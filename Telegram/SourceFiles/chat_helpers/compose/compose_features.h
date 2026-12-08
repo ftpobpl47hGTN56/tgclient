@@ -21,6 +21,7 @@ struct ComposeFeatures {
 	bool megagroupSet : 1 = true;
 	bool collectibleStatus : 1 = false;
 	bool stickersSettings : 1 = true;
+	bool expandAllSets : 1 = false;
 	bool openStickerSets : 1 = true;
 	bool photoButton : 1 = false;
 	bool reactionButton : 1 = false;

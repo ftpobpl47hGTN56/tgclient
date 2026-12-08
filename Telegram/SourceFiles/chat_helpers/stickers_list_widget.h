@@ -232,6 +232,16 @@ private:
 			return !(*this == other);
 		}
 	};
+	struct OverChevron {
+		int section = 0;
+
+		inline bool operator==(OverChevron other) const {
+			return (section == other.section);
+		}
+		inline bool operator!=(OverChevron other) const {
+			return !(*this == other);
+		}
+	};
 	struct OverGroupAdd {
 		inline bool operator==(OverGroupAdd other) const {
 			return true;
@@ -257,6 +267,7 @@ private:
 		OverButton,
 		OverSearchShortcut,
 		OverSearchBack,
+		OverChevron,
 		OverGroupAdd,
 		OverMediaButton>;
 
@@ -298,6 +309,7 @@ private:
 	void refreshFeaturedSets();
 	void refreshSearchSets();
 	void refreshSearchIndex();
+	void toggleAllSets(bool expanded);
 
 	bool setHasTitle(const Set &set) const;
 	bool stickerHasDeleteButton(const Set &set, int index) const;
@@ -415,6 +427,9 @@ private:
 	[[nodiscard]] bool hasRemoveButton(int index) const;
 	[[nodiscard]] QRect removeButtonRect(int index) const;
 	[[nodiscard]] QRect removeButtonRect(const SectionInfo &info) const;
+	[[nodiscard]] bool hasChevron(int index) const;
+	[[nodiscard]] QRect chevronRect(int index) const;
+	[[nodiscard]] QRect chevronRect(const SectionInfo &info) const;
 	[[nodiscard]] int megagroupSetInfoLeft() const;
 	void refreshMegagroupSetGeometry();
 	[[nodiscard]] QRect megagroupSetButtonRectFinal() const;

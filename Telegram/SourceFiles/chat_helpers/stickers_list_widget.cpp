@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "chat_helpers/stickers_list_widget.h"
 
 #include "beargram/beargram_counters.h"
+#include "beargram/beargram_set_collapse.h"
 
 #include "base/options.h"
 #include "base/timer_rpl.h"
@@ -214,6 +215,7 @@ struct StickersListWidget::Set {
 
 	int count = 0;
 	bool externalLayout = false;
+	bool collapsed = false;
 };
 
 auto StickersListWidget::PrepareStickers(
@@ -325,7 +327,7 @@ StickersListWidget::StickersListWidget(
 , _premiumMark(std::make_unique<StickerPremiumMark>(
 	&session(),
 	st::stickersPremiumLock))
-, _searchRequestTimer([=] { sendSearchRequest(); }) {
+	, _searchRequestTimer([=] { sendSearchRequest(); }) {
 	setMouseTracking(true);
 	if (st().bg->c.alpha() > 0) {
 		setAttribute(Qt::WA_OpaquePaintEvent);
@@ -434,18 +436,26 @@ object_ptr<TabbedSelector::InnerFooter> StickersListWidget::createFooter() {
 	};
 
 	using FooterDescriptor = StickersListFooter::Descriptor;
+	auto features = _features;
+	features.expandAllSets = !_isEffects;
 	auto result = object_ptr<StickersListFooter>(FooterDescriptor{
 		.session = &session(),
 		.paused = footerPaused,
 		.parent = this,
 		.st = &st(),
-		.features = _features,
+		.features = features,
 	});
 	_footer = result;
+	_footer->setAllExpanded(true);
 
 	_footer->setChosen(
 	) | rpl::on_next([=](uint64 setId) {
 		showStickerSet(setId);
+	}, _footer->lifetime());
+
+	_footer->expandAllRequests(
+	) | rpl::on_next([=](bool expanded) {
+		toggleAllSets(expanded);
 	}, _footer->lifetime());
 
 	_footer->openSettingsRequests(
@@ -618,6 +628,9 @@ bool StickersListWidget::enumerateSections(Callback callback) const {
 				+ _megagroupSetButtonRect.y()
 				+ _megagroupSetButtonRect.height()
 				+ st::stickerGroupCategoryAddMargin.bottom();
+		} else if (set.collapsed) {
+			info.rowsCount = 0;
+			info.rowsBottom = info.rowsTop;
 		} else {
 			info.rowsCount = (info.count / _columnCount)
 				+ ((info.count % _columnCount) ? 1 : 0);
@@ -2041,6 +2054,8 @@ void StickersListWidget::paintStickers(Painter &p, QRect clip) {
 	const auto selectedButton = std::get_if<OverButton>(!v::is_null(_pressed)
 		? &_pressed
 		: &_selected);
+	const auto selectedChevron = v::is_null(_pressed)
+		&& std::get_if<OverChevron>(&_selected);
 
 	const auto now = crl::now();
 	const auto paused = On(PowerSaving::kStickersPanel)
@@ -2201,6 +2216,11 @@ void StickersListWidget::paintStickers(Painter &p, QRect clip) {
 				titleText);
 			auto widthForTitle = stickersRight()
 				- (st().headerLeft - st().margin.left());
+			const auto chevron = hasChevron(info.section);
+			if (chevron) {
+				widthForTitle -= chevronRect(info).width()
+					+ st::stickersFeaturedUnreadSkip;
+			}
 			if (hasRemoveButton(info.section)) {
 				const auto remove = removeButtonRect(info);
 				const auto selected = selectedButton
@@ -2315,6 +2335,16 @@ void StickersListWidget::paintStickers(Painter &p, QRect clip) {
 						badgeFont->height),
 					badgeText,
 					style::al_center);
+			}
+			if (chevron) {
+				const auto &chevronSt = set.collapsed
+					? (selectedChevron
+						? st::stickersSetChevronOver
+						: st::stickersSetChevron)
+					: (selectedChevron
+						? st::stickersSetChevronUpOver
+						: st::stickersSetChevronUp);
+				chevronSt.paintInCenter(p, chevronRect(info));
 			}
 		}
 		if (clip.top() + clip.height() <= info.rowsTop) {
@@ -2882,6 +2912,34 @@ QRect StickersListWidget::removeButtonRect(const SectionInfo &info) const {
 	return QRect(buttonx, buttony, buttonw, buttonh);
 }
 
+bool StickersListWidget::hasChevron(int index) const {
+	if (_isEffects
+		|| _section == Section::Search
+		|| index < 0
+		|| index >= shownSets().size()) {
+		return false;
+	}
+	const auto &set = shownSets()[index];
+	return !set.externalLayout
+		&& (set.id != Data::Stickers::MegagroupSetId)
+		&& setHasTitle(set);
+}
+
+QRect StickersListWidget::chevronRect(int index) const {
+	return chevronRect(sectionInfo(index));
+}
+
+QRect StickersListWidget::chevronRect(const SectionInfo &info) const {
+	const auto &removeSt = st().removeSet;
+	const auto size = st::stickersSetChevronSize;
+	const auto reserve = hasRemoveButton(info.section)
+		? (removeSt.width + st::stickersFeaturedUnreadSkip)
+		: 0;
+	const auto x = stickersRight() - reserve - size;
+	const auto y = info.top + (st().header - size) / 2;
+	return QRect(x, y, size, size);
+}
+
 void StickersListWidget::mousePressEvent(QMouseEvent *e) {
 	if (e->button() != Qt::LeftButton) {
 		return;
@@ -3388,6 +3446,13 @@ void StickersListWidget::mouseReleaseEvent(QMouseEvent *e) {
 			} else {
 				removeSet(sets[button->section].id);
 			}
+		} else if (auto chevron = std::get_if<OverChevron>(&pressed)) {
+			Assert(chevron->section >= 0 && chevron->section < sets.size());
+			auto &set = shownSets()[chevron->section];
+			set.collapsed = !set.collapsed;
+			BearGram::SetCollapse::SetStickerCollapsed(set.id, set.collapsed);
+			resizeToWidth(width());
+			update();
 		} else if (std::get_if<OverGroupAdd>(&pressed)) {
 			const auto isEmoji = false;
 			_show->showBox(Box<StickersBox>(_show, _megagroupSet, isEmoji));
@@ -3627,6 +3692,31 @@ void StickersListWidget::refreshMySets() {
 	refreshMegagroupStickers(GroupStickersPlace::Hidden);
 
 	takeHeavyData(_mySets, wasSets);
+
+	for (auto &set : _mySets) {
+		set.collapsed = (set.id != Data::Stickers::MegagroupSetId)
+			&& BearGram::SetCollapse::StickerCollapsed(set.id);
+	}
+}
+
+void StickersListWidget::toggleAllSets(bool expanded) {
+	auto &sets = shownSets();
+	auto anyChanged = false;
+	for (auto &set : sets) {
+		if (set.externalLayout
+			|| (set.id == Data::Stickers::MegagroupSetId)
+			|| !setHasTitle(set)
+			|| (set.collapsed == !expanded)) {
+			continue;
+		}
+		set.collapsed = !expanded;
+		BearGram::SetCollapse::SetStickerCollapsed(set.id, set.collapsed);
+		anyChanged = true;
+	}
+	if (anyChanged) {
+		resizeToWidth(width());
+		update();
+	}
 }
 
 void StickersListWidget::refreshFeaturedSets() {
@@ -3911,12 +4001,14 @@ void StickersListWidget::refreshRecentStickers(bool performResize) {
 				|| _mySets.begin()->id != Data::Stickers::FavedSetId)
 				? _mySets.begin()
 				: (_mySets.begin() + 1);
+			set.collapsed = BearGram::SetCollapse::StickerCollapsed(
+				Data::Stickers::RecentSetId);
 			_mySets.insert(where, std::move(set));
 		} else {
 			std::swap(*recentIt, set);
+			recentIt->collapsed = set.collapsed;
 			takeHeavyData(*recentIt, set);
-		}
-	} else if (recentIt != _mySets.end()) {
+		}	} else if (recentIt != _mySets.end()) {
 		_mySets.erase(recentIt);
 	}
 
@@ -4134,7 +4226,10 @@ void StickersListWidget::updateSelected() {
 		auto info = sectionInfoByOffset(p.y());
 		auto section = info.section;
 		if (p.y() >= info.top && p.y() < info.rowsTop) {
-			if (hasRemoveButton(section)
+			if (hasChevron(section)
+					&& myrtlrect(chevronRect(info)).contains(p)) {
+				newSelected = OverChevron{ section };
+			} else if (hasRemoveButton(section)
 					&& myrtlrect(removeButtonRect(info)).contains(p)) {
 				newSelected = OverButton{ section };
 			} else if (featuredHasAddButton(section)
@@ -4231,6 +4326,11 @@ void StickersListWidget::setSelected(OverState newSelected) {
 					rtlupdate(featuredAddRect(button->section));
 				} else {
 					rtlupdate(removeButtonRect(button->section));
+				}
+			} else if (auto chevron = std::get_if<OverChevron>(&_selected)) {
+				if (chevron->section >= 0
+					&& chevron->section < sets.size()) {
+					rtlupdate(chevronRect(chevron->section));
 				}
 			} else if (auto shortcut
 					= std::get_if<OverSearchShortcut>(&_selected)) {

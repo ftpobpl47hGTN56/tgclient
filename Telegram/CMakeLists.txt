@@ -297,6 +297,8 @@ PRIVATE
     beargram/beargram_local_pins.h
     beargram/beargram_long_messages.cpp
     beargram/beargram_long_messages.h
+    beargram/beargram_set_collapse.cpp
+    beargram/beargram_set_collapse.h
     beargram/beargram_settings.cpp
     beargram/beargram_settings.h
     beargram/beargram_settings_box.cpp

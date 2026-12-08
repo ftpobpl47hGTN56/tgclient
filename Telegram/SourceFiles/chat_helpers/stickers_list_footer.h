@@ -150,6 +150,8 @@ public:
 
 	[[nodiscard]] rpl::producer<uint64> setChosen() const;
 	[[nodiscard]] rpl::producer<> openSettingsRequests() const;
+	[[nodiscard]] rpl::producer<bool> expandAllRequests() const;
+	void setAllExpanded(bool expanded);
 
 	void paintExpanding(
 		Painter &p,
@@ -173,6 +175,7 @@ private:
 	enum class SpecialOver {
 		None,
 		Settings,
+		ExpandAll,
 	};
 	struct IconId {
 		int index = 0;
@@ -245,6 +248,8 @@ private:
 
 	void paint(Painter &p, const ExpandingContext &context) const;
 	void paintStickerSettingsIcon(QPainter &p) const;
+	void paintExpandAllIcon(QPainter &p) const;
+	[[nodiscard]] QRect expandAllRect() const;
 	void paintSetIcon(
 		Painter &p,
 		const ExpandingContext &context,
@@ -320,6 +325,8 @@ private:
 
 	rpl::event_stream<> _openSettingsRequests;
 	rpl::event_stream<uint64> _setChosen;
+	rpl::event_stream<bool> _expandAllRequests;
+	bool _allExpanded = false;
 
 };
 

@@ -43,6 +43,9 @@ ComposeIcons {
 	settings: icon;
 	collectibles: icon;
 
+	expandAllUp: icon;
+	expandAllDown: icon;
+
 	recent: icon;
 	recentActive: icon;
 	people: icon;
@@ -387,6 +390,12 @@ emojiPanExpand: RoundButton(defaultActiveButton) {
 }
 emojiPanExpandTightWidth: -4px;
 
+stickersSetChevron: icon {{ "info/edit/expand_arrow_small", menuIconFg }};
+stickersSetChevronOver: icon {{ "info/edit/expand_arrow_small", menuIconFgOver }};
+stickersSetChevronUp: icon {{ "info/edit/expand_arrow_small-flip_vertical", menuIconFg }};
+stickersSetChevronUpOver: icon {{ "info/edit/expand_arrow_small-flip_vertical", menuIconFgOver }};
+stickersSetChevronSize: 24px;
+
 stickersTrendingAddTop: 14px;
 stickersTrendingAdd: RoundButton(defaultActiveButton) {
 	width: -16px;
@@ -729,6 +738,9 @@ sendBoxAlbumGroupButtonMediaDelete: icon {{ "send_media/send_media_cross", round
 defaultComposeIcons: ComposeIcons {
 	settings: icon {{ "emoji/emoji_settings", emojiIconFg }};
 	collectibles: icon {{ "menu/unique", emojiIconFg }};
+
+	expandAllUp: icon {{ "info/edit/expand_arrow_small-flip_vertical", emojiIconFg }};
+	expandAllDown: icon {{ "info/edit/expand_arrow_small", emojiIconFg }};
 
 	recent: icon {{ "emoji/emoji_recent", emojiIconFg }};
 	recentActive: icon {{ "emoji/emoji_recent", emojiSubIconFgActive }};

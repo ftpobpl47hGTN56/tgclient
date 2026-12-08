@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "chat_helpers/emoji_list_widget.h"
 
 #include "beargram/beargram_counters.h"
+#include "beargram/beargram_set_collapse.h"
 
 #include "window/window_media_preview.h"
 #include "api/api_peer_photo.h"
@@ -517,10 +518,10 @@ EmojiListWidget::EmojiListWidget(
 	&session(),
 	st::emojiPremiumLock))
 , _collapsedBg(st::emojiPanExpand.height / 2, st().headerFg)
-, _searchRequestTimer([=] { sendSearchRequest(); })
-, _picker(this, st())
-, _showPickerTimer([=] { showPicker(); })
-, _previewTimer([=] { showPreview(); }) {
+	, _searchRequestTimer([=] { sendSearchRequest(); })
+	, _picker(this, st())
+	, _showPickerTimer([=] { showPicker(); })
+	, _previewTimer([=] { showPreview(); }) {
 	setMouseTracking(true);
 	if (st().bg->c.alpha() > 0) {
 		setAttribute(Qt::WA_OpaquePaintEvent);
@@ -1705,20 +1706,29 @@ object_ptr<TabbedSelector::InnerFooter> EmojiListWidget::createFooter() {
 	const auto footerPaused = [method = pausedMethod(), flag]() {
 		return On(flag) || method();
 	};
+	auto features = _features;
+	features.stickersSettings = false;
+	features.expandAllSets = (_mode == Mode::Full);
 	auto result = object_ptr<StickersListFooter>(FooterDescriptor{
 		.session = &session(),
 		.customTextColor = _customTextColor,
 		.paused = footerPaused,
 		.parent = this,
 		.st = &st(),
-		.features = { .stickersSettings = false },
+		.features = features,
 		.forceFirstFrame = (_mode == Mode::BackgroundEmoji),
 	});
 	_footer = result;
+	_footer->setAllExpanded(false);
 
 	_footer->setChosen(
 	) | rpl::on_next([=](uint64 setId) {
 		showSet(setId);
+	}, _footer->lifetime());
+
+	_footer->expandAllRequests(
+	) | rpl::on_next([=](bool expanded) {
+		toggleAllSets(expanded);
 	}, _footer->lifetime());
 
 	return result;
@@ -1748,7 +1758,7 @@ bool EmojiListWidget::enumerateSections(Callback callback) const {
 	info.top = searchShortcutsHeight();
 	const auto next = [&] {
 		info.rowsCount = info.collapsed
-			? kCollapsedRows
+			? (_searchMode ? kCollapsedRows : 0)
 			: (info.count + _columnCount - 1) / _columnCount;
 		const auto firstAfterShortcuts = !i
 			&& searchShortcutsShown()
@@ -1789,6 +1799,10 @@ bool EmojiListWidget::enumerateSections(Callback callback) const {
 	for (; i != _staticCount; ++i) {
 		info.section = i;
 		info.count = i ? _counts[i] : _recent.size();
+		// BearGram: every pack is collapsible, the state is persisted.
+		info.collapsed = i
+			&& !BearGram::SetCollapse::EmojiExpanded(
+				EmojiSectionSetId(static_cast<Section>(i)));
 		if (!next()) {
 			return false;
 		}
@@ -1798,8 +1812,8 @@ bool EmojiListWidget::enumerateSections(Callback callback) const {
 		info.premiumRequired = section.premiumRequired;
 		info.count = int(section.list.size());
 		info.collapsed = !section.expanded
-			&& (!section.canRemove || section.premiumRequired)
-			&& (info.count > _columnCount * kCollapsedRows);
+			&& (section.id != Data::Stickers::MegagroupSetId)
+			&& (section.id != Data::Stickers::CollectibleSetId);
 		if (!next()) {
 			return false;
 		}
@@ -2418,6 +2432,8 @@ void EmojiListWidget::paint(
 	auto selectedButton = std::get_if<OverButton>(!v::is_null(_pressed)
 		? &_pressed
 		: &_selected);
+	const auto chevronSelected = v::is_null(_pressed)
+		&& std::get_if<OverChevron>(&_selected);
 	if (_searchResults.empty()
 		&& _searchSets.empty()
 		&& _searchShortcutSets.empty()
@@ -2444,6 +2460,11 @@ void EmojiListWidget::paint(
 		auto widthForTitle = emojiRight()
 			- titleLeft
 			- paintButtonGetWidth(p, info, buttonSelected, clip);
+		const auto chevron = hasChevron(info.section);
+		if (chevron) {
+			widthForTitle -= chevronRect(info).width()
+				+ st::stickersFeaturedUnreadSkip;
+		}
 		if (info.section > 0 && clip.top() < info.rowsTop) {
 			p.setFont(st::emojiPanHeaderFont);
 			p.setPen(st().headerFg);
@@ -2558,6 +2579,20 @@ void EmojiListWidget::paint(
 					badgeFont,
 					st::windowActiveTextFg->c,
 					bearCount);
+			}
+			if (chevron) {
+				const auto expanded = (info.section < _staticCount)
+					? BearGram::SetCollapse::EmojiExpanded(
+						EmojiSectionSetId(static_cast<Section>(info.section)))
+					: _custom[info.section - _staticCount].expanded;
+				const auto &chevronSt = expanded
+					? (chevronSelected
+						? st::stickersSetChevronUpOver
+						: st::stickersSetChevronUp)
+					: (chevronSelected
+						? st::stickersSetChevronOver
+						: st::stickersSetChevron);
+				chevronSt.paintInCenter(p, chevronRect(info));
 			}
 		}
 		if (clip.top() + clip.height() > info.rowsTop) {
@@ -3013,6 +3048,22 @@ void EmojiListWidget::mouseReleaseEvent(QMouseEvent *e) {
 			&_selected)) {
 		toggleSearchShortcut(shortcut->index);
 		return;
+	} else if (const auto chevron = std::get_if<OverChevron>(
+			&_selected)) {
+		const auto section = chevron->section;
+		Assert(section >= 0 && section < sectionsCount());
+		if (section < _staticCount) {
+			const auto id = EmojiSectionSetId(static_cast<Section>(section));
+			const auto expanded = BearGram::SetCollapse::EmojiExpanded(id);
+			BearGram::SetCollapse::SetEmojiExpanded(id, !expanded);
+		} else {
+			auto &set = _custom[section - _staticCount];
+			set.expanded = !set.expanded;
+			BearGram::SetCollapse::SetEmojiExpanded(set.id, set.expanded);
+		}
+		resizeToWidth(width());
+		update();
+		return;
 	} else if (const auto over = std::get_if<OverEmoji>(&_selected)) {
 		const auto section = over->section;
 		const auto index = over->index;
@@ -3020,8 +3071,14 @@ void EmojiListWidget::mouseReleaseEvent(QMouseEvent *e) {
 			&& index + 1 == _columnCount * kCollapsedRows) {
 			if (_searchMode && section > 0) {
 				searchSetBySection(section).expanded = true;
-			} else if (section >= _staticCount) {
-				_custom[section - _staticCount].expanded = true;
+			} else if (section < _staticCount) {
+				BearGram::SetCollapse::SetEmojiExpanded(
+					EmojiSectionSetId(static_cast<Section>(section)),
+					true);
+			} else {
+				auto &set = _custom[section - _staticCount];
+				set.expanded = true;
+				BearGram::SetCollapse::SetEmojiExpanded(set.id, true);
 			}
 			resizeToWidth(width());
 			update();
@@ -3273,6 +3330,34 @@ QRect EmojiListWidget::removeButtonRect(const SectionInfo &info) const {
 	const auto buttonx = emojiRight() - st::emojiPanRemoveSkip - buttonw;
 	const auto buttony = info.top + st::emojiPanRemoveTop;
 	return QRect(buttonx, buttony, buttonw, buttonh);
+}
+
+bool EmojiListWidget::hasChevron(int index) const {
+	if (_searchMode || _mode != Mode::Full) {
+		return false;
+	} else if (index < 0 || index >= sectionsCount()) {
+		return false;
+	} else if (index < _staticCount) {
+		return (index > 0);
+	}
+	const auto &set = _custom[index - _staticCount];
+	return (set.id != Data::Stickers::MegagroupSetId)
+		&& (set.id != Data::Stickers::CollectibleSetId)
+		&& !set.list.empty();
+}
+
+QRect EmojiListWidget::chevronRect(int index) const {
+	return chevronRect(sectionInfo(index));
+}
+
+QRect EmojiListWidget::chevronRect(const SectionInfo &info) const {
+	const auto reserve = hasButton(info.section)
+		? (buttonRect(info.section).width() + st::stickersFeaturedUnreadSkip)
+		: 0;
+	const auto size = st::stickersSetChevronSize;
+	const auto x = emojiRight() - reserve - size;
+	const auto y = info.top + (st().header - size) / 2;
+	return QRect(x, y, size, size);
 }
 
 bool EmojiListWidget::hasAddButton(int index) const {
@@ -3668,7 +3753,9 @@ void EmojiListWidget::refreshCustom() {
 					i->premiumRequired = premiumRequired;
 					i->ripple.reset();
 				}
-				if (i->canRemove && !i->premiumRequired) {
+				if (i->canRemove
+					&& !i->premiumRequired
+					&& !BearGram::SetCollapse::EmojiExpanded(i->id)) {
 					i->expanded = false;
 				}
 				_custom.push_back(std::move(*i));
@@ -3715,6 +3802,12 @@ void EmojiListWidget::refreshCustom() {
 	}
 	refreshMegagroupStickers(push, GroupStickersPlace::Hidden);
 
+	for (auto &set : _custom) {
+		set.expanded = (set.id != Data::Stickers::MegagroupSetId)
+			&& (set.id != Data::Stickers::CollectibleSetId)
+			&& BearGram::SetCollapse::EmojiExpanded(set.id);
+	}
+
 	auto newSectionTop = wasSectionTop;
 	auto found = false;
 	enumerateSections([&](const SectionInfo &info) {
@@ -3735,6 +3828,31 @@ void EmojiListWidget::refreshCustom() {
 
 	if (found && newSectionTop != wasSectionTop) {
 		scrollTo(newSectionTop + (wasTop - wasSectionTop));
+	}
+}
+
+void EmojiListWidget::toggleAllSets(bool expanded) {
+	auto anyChanged = false;
+	for (auto i = 1; i != _staticCount; ++i) {
+		const auto id = EmojiSectionSetId(static_cast<Section>(i));
+		if (BearGram::SetCollapse::EmojiExpanded(id) != expanded) {
+			BearGram::SetCollapse::SetEmojiExpanded(id, expanded);
+			anyChanged = true;
+		}
+	}
+	for (auto &set : _custom) {
+		if ((set.id == Data::Stickers::MegagroupSetId)
+			|| (set.id == Data::Stickers::CollectibleSetId)
+			|| (set.expanded == expanded)) {
+			continue;
+		}
+		set.expanded = expanded;
+		BearGram::SetCollapse::SetEmojiExpanded(set.id, set.expanded);
+		anyChanged = true;
+	}
+	if (anyChanged) {
+		resizeToWidth(width());
+		update();
 	}
 }
 
@@ -4089,7 +4207,10 @@ void EmojiListWidget::updateSelected() {
 	auto info = sectionInfoByOffset(p.y());
 	auto section = info.section;
 	if (p.y() >= info.top && p.y() < info.rowsTop) {
-		if (hasButton(section)
+		if (hasChevron(section)
+			&& myrtlrect(chevronRect(info)).contains(p.x(), p.y())) {
+			newSelected = OverChevron{ section };
+		} else if (hasButton(section)
 			&& myrtlrect(buttonRect(section)).contains(p.x(), p.y())) {
 			newSelected = OverButton{ section };
 		} else if (_features.openStickerSets
@@ -4134,6 +4255,10 @@ void EmojiListWidget::setSelected(OverState newSelected) {
 		} else if (const auto button = std::get_if<OverButton>(&_selected)) {
 			if (button->section < sections) {
 				rtlupdate(buttonRect(button->section));
+			}
+		} else if (const auto chevron = std::get_if<OverChevron>(&_selected)) {
+			if (chevron->section < sections) {
+				rtlupdate(chevronRect(chevron->section));
 			}
 		} else if (const auto shortcut
 				= std::get_if<OverSearchShortcut>(&_selected)) {

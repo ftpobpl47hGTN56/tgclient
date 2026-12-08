@@ -317,7 +317,8 @@ StickersListFooter::StickersListFooter(Descriptor &&descriptor)
 	setMouseTracking(true);
 
 	_iconsLeft = st().iconSkip
-		+ (_features.stickersSettings ? st().iconWidth : 0);
+		+ (_features.stickersSettings ? st().iconWidth : 0)
+		+ (_features.expandAllSets ? st().iconWidth : 0);
 	_iconsRight = st().iconSkip;
 
 	_session->downloaderTaskFinished(
@@ -638,6 +639,9 @@ void StickersListFooter::paint(
 	if (_features.stickersSettings) {
 		paintStickerSettingsIcon(p);
 	}
+	if (_features.expandAllSets) {
+		paintExpandAllIcon(p);
+	}
 
 	auto clip = QRect(
 		_iconsLeft,
@@ -840,6 +844,17 @@ rpl::producer<> StickersListFooter::openSettingsRequests() const {
 	return _openSettingsRequests.events();
 }
 
+rpl::producer<bool> StickersListFooter::expandAllRequests() const {
+	return _expandAllRequests.events();
+}
+
+void StickersListFooter::setAllExpanded(bool expanded) {
+	if (_allExpanded != expanded) {
+		_allExpanded = expanded;
+		update();
+	}
+}
+
 void StickersListFooter::mousePressEvent(QMouseEvent *e) {
 	if (e->button() != Qt::LeftButton) {
 		return;
@@ -916,6 +931,9 @@ void StickersListFooter::mouseReleaseEvent(QMouseEvent *e) {
 				? EmojiSectionSetId(
 					EmojiSection(int(EmojiSection::People) + icon->subindex))
 				: setId);
+		} else if (_selected == SpecialOver::ExpandAll) {
+			_allExpanded = !_allExpanded;
+			_expandAllRequests.fire_copy(_allExpanded);
 		}
 	}
 }
@@ -1041,6 +1059,14 @@ void StickersListFooter::updateSelected() {
 		&& y < _iconsTop + st().footer) {
 		if (!_icons.empty()) {
 			newOver = SpecialOver::Settings;
+		}
+	} else if (_features.expandAllSets && !_icons.empty()) {
+		const auto rect = expandAllRect();
+		if (x >= rect.x()
+			&& x < rect.x() + rect.width()
+			&& y >= _iconsTop
+			&& y < _iconsTop + st().footer) {
+			newOver = SpecialOver::ExpandAll;
 		}
 	} else if (!_icons.empty()) {
 		if (y >= _iconsTop
@@ -1189,6 +1215,24 @@ void StickersListFooter::paintStickerSettingsIcon(QPainter &p) const {
 	st().icons.settings.paint(
 		p,
 		(settingsLeft + (_singleWidth - st().icons.settings.width()) / 2),
+		_iconsTop + st::emojiCategoryIconTop,
+		width());
+}
+
+QRect StickersListFooter::expandAllRect() const {
+	const auto skip = _features.stickersSettings ? st().iconWidth : 0;
+	const auto left = _iconsLeft - skip - st().iconWidth;
+	return QRect(left, _iconsTop, st().iconWidth, st().footer);
+}
+
+void StickersListFooter::paintExpandAllIcon(QPainter &p) const {
+	const auto rect = expandAllRect();
+	const auto &icon = _allExpanded
+		? st().icons.expandAllUp
+		: st().icons.expandAllDown;
+	icon.paint(
+		p,
+		rect.x() + (rect.width() - icon.width()) / 2,
 		_iconsTop + st::emojiCategoryIconTop,
 		width());
 }

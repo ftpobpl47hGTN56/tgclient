@@ -694,6 +694,9 @@ storiesEmojiPan: EmojiPan(defaultEmojiPan) {
 		settings: icon {{ "emoji/emoji_settings", storiesComposeGrayIcon }};
 		collectibles: icon {{ "menu/unique", storiesComposeGrayIcon }};
 
+		expandAllUp: icon {{ "info/edit/expand_arrow_small-flip_vertical", storiesComposeGrayIcon }};
+		expandAllDown: icon {{ "info/edit/expand_arrow_small", storiesComposeGrayIcon }};
+
 		recent: icon {{ "emoji/emoji_recent", storiesComposeGrayIcon }};
 		recentActive: icon {{ "emoji/emoji_recent", storiesComposeWhiteText }};
 		people: icon {{ "emoji/emoji_smile", storiesComposeGrayIcon }};
