@@ -66,6 +66,12 @@ constexpr auto kMaxLines = 200;
 		2);
 	result.checkUpdates = object.value(
 		u"checkUpdates"_q).toBool(result.checkUpdates);
+	result.panelWidth = ClampedPanelWidth(object.value(
+		u"panelWidth"_q).toInt(result.panelWidth));
+	result.panelHeight = ClampedPanelHeight(object.value(
+		u"panelHeight"_q).toInt(result.panelHeight));
+	result.scrollbarWidth = ClampedScrollbarWidth(object.value(
+		u"scrollbarWidth"_q).toInt(result.scrollbarWidth));
 	return result;
 }
 
@@ -92,6 +98,9 @@ void Save(const Settings &settings) {
 	object.insert(u"logPrivateMode"_q, settings.logPrivateMode);
 	object.insert(u"logGroupsMode"_q, settings.logGroupsMode);
 	object.insert(u"checkUpdates"_q, settings.checkUpdates);
+	object.insert(u"panelWidth"_q, settings.panelWidth);
+	object.insert(u"panelHeight"_q, settings.panelHeight);
+	object.insert(u"scrollbarWidth"_q, settings.scrollbarWidth);
 	auto file = QFile(SettingsPath());
 	if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
 		file.write(QJsonDocument(object).toJson(QJsonDocument::Indented));
@@ -109,6 +118,26 @@ void Save(const Settings &settings) {
 }
 
 } // namespace
+
+int ClampedPanelWidth(int value) {
+	return (value <= 0)
+		? 0
+		: std::clamp(value, kPanelMinWidth, kPanelMaxWidth);
+}
+
+int ClampedPanelHeight(int value) {
+	return (value <= 0)
+		? 0
+		: std::clamp(value, kPanelMinHeight, kPanelMaxHeight);
+}
+
+int ClampedScrollbarWidth(int value) {
+	return std::clamp(value, kScrollbarMinWidth, kScrollbarMaxWidth);
+}
+
+int PanelScrollbarWidth() {
+	return ClampedScrollbarWidth(Current().scrollbarWidth);
+}
 
 const Settings &Current() {
 	return Instance();

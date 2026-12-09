@@ -229,6 +229,25 @@ void SettingsBox(not_null<Ui::GenericBox*> box) {
 		rpl::single(u"Сколько аккаунтов можно добавить без Telegram Premium. "
 			"Уже добавленные аккаунты лимит не удаляет."_q));
 
+	Ui::AddSkip(container);
+	Ui::AddSubsectionTitle(container, rpl::single(u"Панель стикеров"_q));
+	AddIntSlider(
+		container,
+		u"Толщина скролла (px)"_q,
+		kScrollbarMinWidth,
+		kScrollbarMaxWidth,
+		current.scrollbarWidth,
+		[](int value) {
+			Update([&](Settings &settings) {
+				settings.scrollbarWidth = value;
+			});
+		});
+	Ui::AddDividerText(
+		container,
+		rpl::single(u"Толщина полосы прокрутки в панели стикеров, эмодзи "
+			"и гифок. Применяется сразу ко всем открытым панелям, минимум — "
+			"стандартные для Telegram 7px."_q));
+
 	AddModeChoice(
 		container,
 		u"Сохранять удалённые: личные чаты"_q,

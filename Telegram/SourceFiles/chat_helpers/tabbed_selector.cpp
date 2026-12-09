@@ -24,6 +24,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_session_settings.h"
 #include "mainwindow.h"
 #include "menu/menu_send.h"
+#include "beargram/beargram_settings.h"
 #include "storage/localstorage.h"
 #include "ui/controls/swipe_handler.h"
 #include "ui/controls/tabbed_search.h"
@@ -36,6 +37,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/popup_menu.h"
 #include "ui/widgets/scroll_area.h"
 #include "ui/widgets/shadow.h"
+
+#include <QtCore/QCoreApplication>
 #include "ui/cached_round_corners.h"
 #include "ui/painter.h"
 #include "ui/ui_utility.h"
@@ -389,7 +392,15 @@ TabbedSelector::TabbedSelector(
 	Ui::PrepareCornerPixmaps(st::emojiPanRadius, _st.categoriesBg))
 , _topShadow(full() ? object_ptr<Ui::PlainShadow>(this) : nullptr)
 , _bottomShadow(this)
-, _scroll(this, _st.scroll)
+, _scrollStyle([=] {
+	auto result = _st.scroll;
+	result.width = BearGram::PanelScrollbarWidth();
+	result.deltax = std::min(result.deltax, 2 * st::lineWidth);
+	result.deltat = std::min(result.deltat, 3 * st::lineWidth);
+	result.deltab = std::min(result.deltab, 3 * st::lineWidth);
+	return result;
+}())
+, _scroll(this, _scrollStyle)
 , _tabs([&] {
 	std::vector<Tab> tabs;
 	if (full()) {
@@ -533,6 +544,11 @@ TabbedSelector::TabbedSelector(
 	style::PaletteChanged(
 	) | rpl::on_next([=] {
 		refreshRounding();
+	}, lifetime());
+
+	BearGram::Changes(
+	) | rpl::on_next([=] {
+		applyScrollbarWidth();
 	}, lifetime());
 
 	if (hasEmojiTab() && _mode == Mode::Full) {
@@ -861,11 +877,29 @@ void TabbedSelector::contextMenuEvent(QContextMenuEvent *e) {
 	e->accept();
 }
 
+// BearGram: apply the scrollbar width chosen in BearGram settings.
+void TabbedSelector::applyScrollbarWidth() {
+	const auto newWidth = BearGram::PanelScrollbarWidth();
+	if (_scrollStyle.width == newWidth) {
+		return;
+	}
+	_scrollStyle.width = newWidth;
+	_scrollStyle.deltax = std::min(_scrollStyle.deltax, 2 * st::lineWidth);
+	_scrollStyle.deltat = std::min(_scrollStyle.deltat, 3 * st::lineWidth);
+	_scrollStyle.deltab = std::min(_scrollStyle.deltab, 3 * st::lineWidth);
+	updateScrollGeometry(size());
+	QCoreApplication::postEvent(
+		_scroll,
+		new QResizeEvent(size(), size()));
+	InvokeQueued(this, [=] { _scroll->updateBars(); });
+	update();
+}
+
 void TabbedSelector::updateScrollGeometry(QSize oldSize) {
 	auto scrollWidth = width() - st::emojiPanRadius;
 	auto scrollHeight = height() - scrollTop() - scrollBottom();
 	auto inner = currentTab()->widget();
-	auto innerWidth = scrollWidth - _st.scroll.width;
+	auto innerWidth = scrollWidth - _scrollStyle.width;
 	auto setScrollGeometry = [&] {
 		_scroll->setGeometryToLeft(
 			st::emojiPanRadius,
@@ -1013,9 +1047,9 @@ void TabbedSelector::paintContent(QPainter &p) {
 	} else {
 		p.fillRect(
 			myrtlrect(
-				width() - _st.scroll.width,
+				width() - _scrollStyle.width,
 				sidesTop,
-				_st.scroll.width,
+				_scrollStyle.width,
 				sidesHeight),
 			_st.bg);
 		p.fillRect(
@@ -1511,7 +1545,7 @@ not_null<StickersListWidget*> TabbedSelector::masks() const {
 
 void TabbedSelector::setWidgetToScrollArea() {
 	auto inner = _scroll->setOwnedWidget(currentTab()->takeWidget());
-	auto innerWidth = _scroll->width() - _st.scroll.width;
+	auto innerWidth = _scroll->width() - _scrollStyle.width;
 	auto scrollHeight = _scroll->height();
 	inner->setMinimalHeight(innerWidth, scrollHeight);
 	inner->moveToLeft(0, 0);

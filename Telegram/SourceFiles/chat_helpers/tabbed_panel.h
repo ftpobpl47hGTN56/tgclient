@@ -18,6 +18,10 @@ namespace Window {
 class SessionController;
 } // namespace Window
 
+namespace style {
+struct ScrollArea;
+} // namespace style
+
 
 namespace ChatHelpers {
 
@@ -82,6 +86,14 @@ private:
 	void moveHorizontally();
 	void showFromSelector();
 
+	// BearGram: corner handles to resize the panel, size is persisted
+	// in BearGram settings (tdata/beargram.json).
+	void ensureResizeHandles();
+	void updateResizeHandlesGeometry();
+	void applyManualSize();
+	void saveManualSize();
+	[[nodiscard]] int manualContentHeight() const;
+
 	style::margins innerPadding() const;
 
 	// Rounded rect which has shadow around it.
@@ -112,6 +124,15 @@ private:
 	float64 _heightRatio = 1.;
 	int _minContentHeight = 0;
 	int _maxContentHeight = 0;
+
+	// BearGram resize handles.
+	class ResizeHandle;
+	std::unique_ptr<ResizeHandle> _topHandle;
+	std::unique_ptr<ResizeHandle> _leftHandle;
+	std::unique_ptr<ResizeHandle> _cornerHandle;
+	int _manualWidth = 0;
+	int _manualHeight = 0;
+	bool _manualSize = false;
 
 	std::unique_ptr<Ui::PanelAnimation> _showAnimation;
 	Ui::Animations::Simple _a_show;

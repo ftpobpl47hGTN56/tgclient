@@ -43,6 +43,7 @@ struct Details;
 
 namespace style {
 struct EmojiPan;
+struct ScrollArea;
 } // namespace style
 
 namespace ChatHelpers {
@@ -283,6 +284,8 @@ private:
 	void updateScrollGeometry(QSize oldSize);
 	void updateFooterGeometry();
 	void handleScroll();
+	// BearGram: scrollbar width is adjustable in BearGram settings.
+	void applyScrollbarWidth();
 
 	QImage grabForAnimation();
 
@@ -338,6 +341,8 @@ private:
 	object_ptr<Ui::SettingsSlider> _tabsSlider = { nullptr };
 	object_ptr<Ui::PlainShadow> _topShadow;
 	object_ptr<Ui::PlainShadow> _bottomShadow;
+	// BearGram: scrollbar width is adjustable in BearGram settings.
+	style::ScrollArea _scrollStyle;
 	object_ptr<Ui::ScrollArea> _scroll;
 	object_ptr<Ui::FlatLabel> _restrictedLabel = { nullptr };
 	QString _restrictedLabelKey;

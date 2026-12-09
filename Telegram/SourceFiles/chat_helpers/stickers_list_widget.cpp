@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "chat_helpers/stickers_list_widget.h"
 
 #include "beargram/beargram_counters.h"
+#include "beargram/beargram_settings.h"
 #include "beargram/beargram_set_collapse.h"
 
 #include "base/options.h"
@@ -686,9 +687,11 @@ int StickersListWidget::countDesiredHeight(int newWidth) {
 		- (st::stickerPanPadding - st().margin.left());
 	auto columnCount = availableWidth / minSize;
 	auto singleWidth = availableWidth / columnCount;
-	auto fullWidth = (st().margin.left() + newWidth + st::emojiScroll.width);
+	// BearGram: scrollbar width is adjustable in BearGram settings.
+	const auto scrollWidth = BearGram::PanelScrollbarWidth();
+	auto fullWidth = (st().margin.left() + newWidth + scrollWidth);
 	auto rowsRight = (fullWidth - columnCount * singleWidth) / 2;
-	accumulate_max(rowsRight, st::emojiScroll.width);
+	accumulate_max(rowsRight, scrollWidth);
 	_rowsLeft = fullWidth
 		- columnCount * singleWidth
 		- rowsRight
