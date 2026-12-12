@@ -28,6 +28,9 @@ struct Settings {
 	// Stickers / emoji / GIF panel manual size, 0 keeps the default.
 	int panelWidth = 0;
 	int panelHeight = 0;
+	// Reactions selector manual size, 0 keeps the default.
+	int reactionsPanelWidth = 0;
+	int reactionsPanelHeight = 0;
 	// Tabbed panel scrollbar thickness, 7px is the Telegram default.
 	int scrollbarWidth = 7;
 };

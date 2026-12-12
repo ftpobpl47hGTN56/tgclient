@@ -16,55 +16,56 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/rp_widget.h"
 
 namespace Data {
-struct Reaction;
-struct ReactionId;
+  struct Reaction;
+  struct ReactionId;
 } // namespace Data
 
 namespace ChatHelpers {
-class Show;
-class TabbedPanel;
-class EmojiListWidget;
-class StickersListWidget;
-class StickersListFooter;
-enum class EmojiListMode;
+  class Show;
+  class TabbedPanel;
+  class EmojiListWidget;
+  class StickersListWidget;
+  class StickersListFooter;
+  enum class EmojiListMode;
 } // namespace ChatHelpers
 
 namespace Window {
-class SessionController;
+  class SessionController;
 } // namespace Window
 
 namespace Ui {
-class PopupMenu;
-class ScrollArea;
-class PlainShadow;
-class FlatLabel;
+  class PopupMenu;
+  class ScrollArea;
+  class PlainShadow;
+  class FlatLabel;
+  class VerticalLayout;
 } // namespace Ui
 
 namespace HistoryView::Reactions {
 
-class UnifiedFactoryOwner final {
-public:
+  class UnifiedFactoryOwner final {
+  public:
 	using RecentFactory = Fn<std::unique_ptr<Ui::Text::CustomEmoji>(
-		DocumentId,
-		Fn<void()>)>;
+	  DocumentId,
+	  Fn<void()>)>;
 
 	UnifiedFactoryOwner(
-		not_null<Main::Session*> session,
-		const std::vector<Data::Reaction> &reactions,
-		Strip *strip = nullptr);
+	  not_null<Main::Session*> session,
+	  const std::vector<Data::Reaction>& reactions,
+	  Strip* strip = nullptr);
 
-	[[nodiscard]] const std::vector<DocumentId> &unifiedIdsList() const {
-		return _unifiedIdsList;
+	[[nodiscard]] const std::vector<DocumentId>& unifiedIdsList() const {
+	  return _unifiedIdsList;
 	}
 
 	[[nodiscard]] Data::ReactionId lookupReactionId(
-		DocumentId unifiedId) const;
+	  DocumentId unifiedId) const;
 
 	[[nodiscard]] RecentFactory factory();
 
-private:
+  private:
 	const not_null<Main::Session*> _session;
-	Strip *_strip = nullptr;
+	Strip* _strip = nullptr;
 
 	std::vector<DocumentId> _unifiedIdsList;
 	base::flat_map<DocumentId, Data::ReactionId> _defaultReactionIds;
@@ -73,21 +74,21 @@ private:
 	QPoint _defaultReactionShift;
 	QPoint _stripPaintOneShift;
 
-};
+  };
 
-class Selector final : public Ui::RpWidget {
-public:
+  class Selector final : public Ui::RpWidget {
+  public:
 	Selector(
-		not_null<QWidget*> parent,
-		const style::EmojiPan &st,
-		std::shared_ptr<ChatHelpers::Show> show,
-		const Data::PossibleItemReactionsRef &reactions,
-		TextWithEntities about,
-		Fn<void(bool fast)> close,
-		IconFactory iconFactory = nullptr,
-		Fn<bool()> paused = nullptr,
-		bool child = false,
-		QWidget *mediaPreviewParent = nullptr);
+	  not_null<QWidget*> parent,
+	  const style::EmojiPan& st,
+	  std::shared_ptr<ChatHelpers::Show> show,
+	  const Data::PossibleItemReactionsRef& reactions,
+	  TextWithEntities about,
+	  Fn<void(bool fast)> close,
+	  IconFactory iconFactory = nullptr,
+	  Fn<bool()> paused = nullptr,
+	  bool child = false,
+	  QWidget* mediaPreviewParent = nullptr);
 	~Selector();
 
 	[[nodiscard]] bool useTransparency() const;
@@ -108,64 +109,71 @@ public:
 	void beforeDestroy();
 
 	void setOpaqueHeightExpand(int expand, Fn<void(int)> apply);
+	// BearGram: lets the parent popup menu grow while resizing.
+	void setGrowParent(Fn<void(QMargins)> grow) {
+	  _growParent = std::move(grow);
+	}
 
 	[[nodiscard]] rpl::producer<ChosenReaction> chosen() const {
-		return _chosen.events();
+	  return _chosen.events();
 	}
 	[[nodiscard]] rpl::producer<> willExpand() const {
-		return _willExpand.events();
+	  return _willExpand.events();
 	}
 	[[nodiscard]] rpl::producer<> escapes() const;
 
 	void updateShowState(
-		float64 progress,
-		float64 opacity,
-		bool appearing,
-		bool toggling);
+	  float64 progress,
+	  float64 opacity,
+	  bool appearing,
+	  bool toggling);
 
-private:
+  private:
 	static constexpr int kFramesCount = 32;
 
 	struct ExpandingRects {
-		QRect categories;
-		QRect list;
-		float64 radius = 0.;
-		float64 expanding = 0.;
-		int finalBottom = 0;
-		int frame = 0;
-		QRect outer;
+	  QRect categories;
+	  QRect list;
+	  float64 radius = 0.;
+	  float64 expanding = 0.;
+	  int finalBottom = 0;
+	  int frame = 0;
+	  QRect outer;
 	};
 
 	Selector(
-		not_null<QWidget*> parent,
-		const style::EmojiPan &st,
-		std::shared_ptr<ChatHelpers::Show> show,
-		const Data::PossibleItemReactionsRef &reactions,
-		ChatHelpers::EmojiListMode mode,
-		std::vector<DocumentId> recent,
-		TextWithEntities about,
-		IconFactory iconFactory,
-		Fn<bool()> paused,
-		Fn<void(bool fast)> close,
-		bool child,
-		QWidget *mediaPreviewParent);
+	  not_null<QWidget*> parent,
+	  const style::EmojiPan& st,
+	  std::shared_ptr<ChatHelpers::Show> show,
+	  const Data::PossibleItemReactionsRef& reactions,
+	  ChatHelpers::EmojiListMode mode,
+	  std::vector<DocumentId> recent,
+	  TextWithEntities about,
+	  IconFactory iconFactory,
+	  Fn<bool()> paused,
+	  Fn<void(bool fast)> close,
+	  bool child,
+	  QWidget* mediaPreviewParent);
 
-	void showEvent(QShowEvent *e) override;
-	void paintEvent(QPaintEvent *e) override;
-	bool eventFilter(QObject *obj, QEvent *e) override;
-	void mouseMoveEvent(QMouseEvent *e) override;
-	void leaveEventHook(QEvent *e) override;
-	void mousePressEvent(QMouseEvent *e) override;
-	void mouseReleaseEvent(QMouseEvent *e) override;
+	void showEvent(QShowEvent* e) override;
+	void hideEvent(QHideEvent* e) override;
+	void paintEvent(QPaintEvent* e) override;
+	bool eventFilter(QObject* obj, QEvent* e) override;
+	void mouseMoveEvent(QMouseEvent* e) override;
+	void leaveEventHook(QEvent* e) override;
+	void mousePressEvent(QMouseEvent* e) override;
+	void mouseReleaseEvent(QMouseEvent* e) override;
+	void moveEvent(QMoveEvent* e) override;
+	void resizeEvent(QResizeEvent* e) override;
 
-	void paintAppearing(QPainter &p);
-	void paintCollapsed(QPainter &p);
-	void paintExpanding(Painter &p, float64 progress);
-	void paintExpandingBg(QPainter &p, const ExpandingRects &rects);
-	void paintFadingExpandIcon(QPainter &p, float64 progress);
-	void paintExpanded(QPainter &p);
-	void paintNonTransparentExpandRect(QPainter &p, const QRect &) const;
-	void paintBubble(QPainter &p, int innerWidth);
+	void paintAppearing(QPainter& p);
+	void paintCollapsed(QPainter& p);
+	void paintExpanding(Painter& p, float64 progress);
+	void paintExpandingBg(QPainter& p, const ExpandingRects& rects);
+	void paintFadingExpandIcon(QPainter& p, float64 progress);
+	void paintExpanded(QPainter& p);
+	void paintNonTransparentExpandRect(QPainter& p, const QRect&) const;
+	void paintBubble(QPainter& p, int innerWidth);
 	void paintBackgroundToBuffer();
 
 	ExpandingRects updateExpandingRects(float64 progress);
@@ -180,18 +188,26 @@ private:
 	void cacheExpandIcon();
 	void createList();
 	void finishExpand();
-	ChosenReaction lookupChosen(const Data::ReactionId &id) const;
+	ChosenReaction lookupChosen(const Data::ReactionId& id) const;
 	void preloadAllRecentsAnimations();
+
+	// BearGram: corner handles to resize the expanded selector.
+	[[nodiscard]] bool resizable() const;
+	void ensureResizeHandles();
+	void updateResizeHandlesGeometry();
+	void applyManualSize();
+	void relayoutExpanded();
+	void destroyResizeHandles();
 
 	[[nodiscard]] int skipYBubbleUpShift() const;
 
-	const style::EmojiPan &_st;
+	const style::EmojiPan& _st;
 	const std::shared_ptr<ChatHelpers::Show> _show;
 	const Data::PossibleItemReactions _reactions;
 	const std::vector<DocumentId> _recent;
 	const ChatHelpers::EmojiListMode _listMode;
 	const Fn<bool()> _paused;
-	QWidget *_mediaPreviewParent = nullptr;
+	QWidget* _mediaPreviewParent = nullptr;
 	Fn<void()> _jumpedToPremium;
 	Ui::RoundAreaWithShadow _cachedRound;
 	std::unique_ptr<Strip> _strip;
@@ -202,12 +218,13 @@ private:
 	rpl::event_stream<> _willExpand;
 	rpl::event_stream<> _escapes;
 
-	Ui::ScrollArea *_scroll = nullptr;
-	ChatHelpers::EmojiListWidget *_list = nullptr;
-	ChatHelpers::StickersListWidget *_stickers = nullptr;
-	ChatHelpers::StickersListFooter *_footer = nullptr;
+	Ui::ScrollArea* _scroll = nullptr;
+	ChatHelpers::EmojiListWidget* _list = nullptr;
+	ChatHelpers::StickersListWidget* _stickers = nullptr;
+	Ui::VerticalLayout* _lists = nullptr;
+	ChatHelpers::StickersListFooter* _footer = nullptr;
 	std::unique_ptr<UnifiedFactoryOwner> _unifiedFactoryOwner;
-	Ui::PlainShadow *_shadow = nullptr;
+	Ui::PlainShadow* _shadow = nullptr;
 	rpl::variable<int> _shadowTop = 0;
 	rpl::variable<int> _shadowSkip = 0;
 	bool _showEmptySearch = false;
@@ -228,6 +245,7 @@ private:
 
 	int _opaqueHeightExpand = 0;
 	Fn<void(int)> _opaqueApplyHeightExpand;
+	Fn<void(QMargins)> _growParent;
 
 	const int _size = 0;
 	int _recentRows = 0;
@@ -248,16 +266,31 @@ private:
 	bool _lowersAfterAppearance = false;
 	bool _bubbleUp = false;
 	bool _expandDown = false;
+	// BearGram: manually resized selector size, 0 keeps the default.
+	bool _manualSize = false;
+	int _manualWidth = 0;
+	int _manualHeight = 0;
+	bool _resizing = false;
 
-};
+	class ResizeHandle;
+	std::unique_ptr<ResizeHandle> _topHandle;
+	std::unique_ptr<ResizeHandle> _leftHandle;
+	std::unique_ptr<ResizeHandle> _cornerHandle;
+	// BearGram: anchors captured before a manual resize, the right and
+	// bottom edges stay fixed while dragging.
+	int _anchorRight = 0;
+	int _anchorBottom = 0;
+	int _anchorTop = 0;
 
-enum class AttachSelectorResult {
+  };
+
+  enum class AttachSelectorResult {
 	Skipped,
 	Failed,
 	Attached,
-};
+  };
 
-AttachSelectorResult AttachSelectorToMenu(
+  AttachSelectorResult AttachSelectorToMenu(
 	not_null<Ui::PopupMenu*> menu,
 	not_null<Window::SessionController*> controller,
 	QPoint desiredPosition,
@@ -266,18 +299,18 @@ AttachSelectorResult AttachSelectorToMenu(
 	TextWithEntities about,
 	IconFactory iconFactory = nullptr);
 
-[[nodiscard]] auto AttachSelectorToMenu(
+  [[nodiscard]] auto AttachSelectorToMenu(
 	not_null<Ui::PopupMenu*> menu,
 	QPoint desiredPosition,
-	const style::EmojiPan &st,
+	const style::EmojiPan& st,
 	std::shared_ptr<ChatHelpers::Show> show,
-	const Data::PossibleItemReactionsRef &reactions,
+	const Data::PossibleItemReactionsRef& reactions,
 	TextWithEntities about,
 	IconFactory iconFactory = nullptr,
 	Fn<bool()> paused = nullptr
-) -> base::expected<not_null<Selector*>, AttachSelectorResult>;
+  ) -> base::expected<not_null<Selector*>, AttachSelectorResult>;
 
-[[nodiscard]] TextWithEntities ItemReactionsAbout(
+  [[nodiscard]] TextWithEntities ItemReactionsAbout(
 	not_null<HistoryItem*> item);
 
 } // namespace HistoryView::Reactions

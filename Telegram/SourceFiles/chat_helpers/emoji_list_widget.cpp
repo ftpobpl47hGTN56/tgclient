@@ -1708,7 +1708,8 @@ object_ptr<TabbedSelector::InnerFooter> EmojiListWidget::createFooter() {
 	};
 	auto features = _features;
 	features.stickersSettings = false;
-	features.expandAllSets = (_mode == Mode::Full);
+	features.expandAllSets
+		= (_mode == Mode::Full || _mode == Mode::FullReactions);
 	auto result = object_ptr<StickersListFooter>(FooterDescriptor{
 		.session = &session(),
 		.customTextColor = _customTextColor,
@@ -3061,7 +3062,15 @@ void EmojiListWidget::mouseReleaseEvent(QMouseEvent *e) {
 			set.expanded = !set.expanded;
 			BearGram::SetCollapse::SetEmojiExpanded(set.id, set.expanded);
 		}
+		// BearGram: the reactions selector keeps the collapsed pack
+		// pinned at the visible top instead of jumping on collapse.
+		const auto keepTop = (_mode == Mode::FullReactions)
+			? std::make_optional(getVisibleTop())
+			: std::nullopt;
 		resizeToWidth(width());
+		if (keepTop) {
+			scrollTo(*keepTop);
+		}
 		update();
 		return;
 	} else if (const auto over = std::get_if<OverEmoji>(&_selected)) {
@@ -3333,7 +3342,8 @@ QRect EmojiListWidget::removeButtonRect(const SectionInfo &info) const {
 }
 
 bool EmojiListWidget::hasChevron(int index) const {
-	if (_searchMode || _mode != Mode::Full) {
+	if (_searchMode
+		|| (_mode != Mode::Full && _mode != Mode::FullReactions)) {
 		return false;
 	} else if (index < 0 || index >= sectionsCount()) {
 		return false;

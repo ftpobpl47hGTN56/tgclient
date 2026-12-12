@@ -70,6 +70,10 @@ constexpr auto kMaxLines = 200;
 		u"panelWidth"_q).toInt(result.panelWidth));
 	result.panelHeight = ClampedPanelHeight(object.value(
 		u"panelHeight"_q).toInt(result.panelHeight));
+	result.reactionsPanelWidth = ClampedPanelWidth(object.value(
+		u"reactionsPanelWidth"_q).toInt(result.reactionsPanelWidth));
+	result.reactionsPanelHeight = ClampedPanelHeight(object.value(
+		u"reactionsPanelHeight"_q).toInt(result.reactionsPanelHeight));
 	result.scrollbarWidth = ClampedScrollbarWidth(object.value(
 		u"scrollbarWidth"_q).toInt(result.scrollbarWidth));
 	return result;
@@ -100,6 +104,8 @@ void Save(const Settings &settings) {
 	object.insert(u"checkUpdates"_q, settings.checkUpdates);
 	object.insert(u"panelWidth"_q, settings.panelWidth);
 	object.insert(u"panelHeight"_q, settings.panelHeight);
+	object.insert(u"reactionsPanelWidth"_q, settings.reactionsPanelWidth);
+	object.insert(u"reactionsPanelHeight"_q, settings.reactionsPanelHeight);
 	object.insert(u"scrollbarWidth"_q, settings.scrollbarWidth);
 	auto file = QFile(SettingsPath());
 	if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
