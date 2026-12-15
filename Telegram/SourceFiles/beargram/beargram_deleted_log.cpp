@@ -90,10 +90,38 @@ struct State {
 	// (self, msg) -> peer for chats with common message ids (users and
 	// basic groups): their deletions come with ids only.
 	std::map<std::pair<uint64, int64>, uint64> rawPeers;
+
+	// Chats wiped by ClearPeer / ClearAll ("Очистить сохранённое") with the
+	// time of the wipe: copies saved before it must not come back, even if
+	// the wipe write itself was lost and a stale file still holds them.
+	// Holds "<self>:<peer>" keys and, after ClearAll, bare "<self>:" keys.
+	base::flat_map<QString, TimeId> cleared;
 };
 
 [[nodiscard]] QString LogPath() {
 	return cWorkingDir() + u"tdata/beargram_log.json"_q;
+}
+
+// The self part of a PeerKey ("<self>:"), as stored in cleared for the
+// chats wiped by ClearAll.
+[[nodiscard]] QString SelfClearedKey(uint64 self) {
+	return QString::number(self) + ':';
+}
+
+// True when the chat was wiped and every saved copy of its messages that
+// could come back was saved before the wipe. ClearAll marks "<self>:" for
+// every chat of the account at once.
+[[nodiscard]] bool IsClearedSince(
+		const State &state,
+		const QString &peerKey,
+		TimeId at) {
+	const auto i = state.cleared.find(peerKey);
+	if (i != end(state.cleared) && at <= i->second) {
+		return true;
+	}
+	const auto j = state.cleared.find(
+		SelfClearedKey(peerKey.section(':', 0, 0).toULongLong()));
+	return j != end(state.cleared) && at <= j->second;
 }
 
 [[nodiscard]] QString DeletedPath() {
@@ -223,8 +251,12 @@ void LoadDeleted(State &state) {
 				continue;
 			}
 			const auto msgId = j.key().toLongLong();
+			const auto deletedAt = TimeId(entry.value(u"at"_q).toInteger());
+			if (IsClearedSince(state, peerKey, deletedAt)) {
+				continue;
+			}
 			state.deleted[peerKey][msgId] = DeletedEntry{
-				.deletedAt = TimeId(entry.value(u"at"_q).toInteger()),
+				.deletedAt = deletedAt,
 				.layer = int(entry.value(u"layer"_q).toInt()),
 				.raw = raw,
 			};
@@ -280,30 +312,34 @@ void LoadRaw(State &state) {
 
 void Load(State &state) {
 	state.loaded = true;
-	LoadDeleted(state);
-	LoadRaw(state);
 	auto file = QFile(LogPath());
-	if (!file.open(QIODevice::ReadOnly)) {
-		return;
-	}
-	const auto object = QJsonDocument::fromJson(file.readAll()).object();
-	for (const auto &value : object.value(u"selected"_q).toArray()) {
-		state.selected.emplace(value.toString());
-	}
-	for (const auto &value : object.value(u"except"_q).toArray()) {
-		state.except.emplace(value.toString());
-	}
-	const auto edits = object.value(u"edits"_q).toObject();
-	for (auto i = edits.begin(); i != edits.end(); ++i) {
-		auto &list = state.edits[i.key()];
-		for (const auto &value : i.value().toArray()) {
-			const auto entry = value.toObject();
-			list.push_back({
-				.date = TimeId(entry.value(u"date"_q).toInteger()),
-				.text = entry.value(u"text"_q).toString(),
-			});
+	if (file.open(QIODevice::ReadOnly)) {
+		const auto object = QJsonDocument::fromJson(file.readAll()).object();
+		for (const auto &value : object.value(u"selected"_q).toArray()) {
+			state.selected.emplace(value.toString());
+		}
+		for (const auto &value : object.value(u"except"_q).toArray()) {
+			state.except.emplace(value.toString());
+		}
+		const auto edits = object.value(u"edits"_q).toObject();
+		for (auto i = edits.begin(); i != edits.end(); ++i) {
+			auto &list = state.edits[i.key()];
+			for (const auto &value : i.value().toArray()) {
+				const auto entry = value.toObject();
+				list.push_back({
+					.date = TimeId(entry.value(u"date"_q).toInteger()),
+					.text = entry.value(u"text"_q).toString(),
+				});
+			}
+		}
+		const auto cleared = object.value(u"cleared"_q).toObject();
+		for (auto i = cleared.begin(); i != cleared.end(); ++i) {
+			state.cleared[i.key()] = TimeId(i.value().toInteger());
 		}
 	}
+	// Last: the saved copies are filtered by the wipe marks above.
+	LoadDeleted(state);
+	LoadRaw(state);
 }
 
 [[nodiscard]] State &Instance() {
@@ -324,6 +360,7 @@ struct LogSnapshot {
 	base::flat_set<QString> selected;
 	base::flat_set<QString> except;
 	EditsMap edits;
+	base::flat_map<QString, TimeId> cleared;
 };
 
 [[nodiscard]] QByteArray SerializeLog(const LogSnapshot &state) {
@@ -346,10 +383,16 @@ struct LogSnapshot {
 		}
 		edits.insert(key, array);
 	}
+	auto cleared = QJsonObject();
+	for (const auto &[key, at] : state.cleared) {
+		cleared.insert(key, qint64(at));
+	}
 	auto object = QJsonObject();
+	object.insert(u"version"_q, 2);
 	object.insert(u"selected"_q, selected);
 	object.insert(u"except"_q, except);
 	object.insert(u"edits"_q, edits);
+	object.insert(u"cleared"_q, cleared);
 	return QJsonDocument(object).toJson(QJsonDocument::Compact);
 }
 
@@ -403,24 +446,31 @@ struct LogSnapshot {
 struct FileWriter {
 	std::mutex mutex;
 	std::atomic<int> generation = 0;
-	int written = 0;
+	int written = -1;
 };
 
-void WriteFile(
+bool WriteFile(
 		const std::shared_ptr<FileWriter> &writer,
 		int generation,
 		const QString &path,
 		const QByteArray &bytes) {
 	std::lock_guard<std::mutex> lock(writer->mutex);
 	if (generation < writer->written) {
-		return;
+		return true;
 	}
 	writer->written = generation;
 	auto file = QSaveFile(path);
-	if (file.open(QIODevice::WriteOnly)) {
+	const auto opened = file.open(QIODevice::WriteOnly);
+	if (opened) {
 		file.write(bytes);
-		file.commit();
 	}
+	if (!opened || !file.commit()) {
+		LOG(("BearGram: could not write %1: %2."
+			).arg(path
+			).arg(file.errorString()));
+		return false;
+	}
+	return true;
 }
 
 [[nodiscard]] std::shared_ptr<FileWriter> LogWriter() {
@@ -459,6 +509,7 @@ void WriteRaw(bool async) {
 		.selected = state.selected,
 		.except = state.except,
 		.edits = state.edits,
+		.cleared = state.cleared,
 	};
 }
 
@@ -747,6 +798,8 @@ bool ToggleTracked(not_null<PeerData*> peer) {
 	case LogMode::Off:
 		return false;
 	}
+	state.cleared.remove(key);
+	state.cleared.remove(SelfClearedKey(key.section(':', 0, 0).toULongLong()));
 	Save();
 	if (turnedOn) {
 		if (const auto history = peer->owner().historyLoaded(peer)) {
@@ -762,6 +815,10 @@ bool KeepDeleted(not_null<HistoryItem*> item) {
 		return false;
 	}
 	auto &state = Instance();
+	const auto peerKey = PeerKey(item->history()->peer);
+	if (IsClearedSince(state, peerKey, base::unixtime::now())) {
+		return false;
+	}
 	const auto key = ItemKey(item);
 	if (state.kept.contains(key)) {
 		return true;
@@ -824,6 +881,10 @@ void KeepDeletedById(
 	if (!peer || !IsTracked(peer)) {
 		return;
 	}
+	const auto peerKey = PeerKey(peer);
+	if (IsClearedSince(state, peerKey, base::unixtime::now())) {
+		return;
+	}
 	const auto i = state.raw.find(MakeRawKey(peer, id));
 	if (i == end(state.raw)) {
 		return;
@@ -861,6 +922,9 @@ void KeepHistory(not_null<History*> history) {
 	}
 	auto &state = Instance();
 	const auto peerKey = PeerKey(peer);
+	if (IsClearedSince(state, peerKey, base::unixtime::now())) {
+		return;
+	}
 	auto &list = state.deleted[peerKey];
 	const auto now = base::unixtime::now();
 	const auto layer = int(MTP::details::kCurrentLayer);
@@ -925,7 +989,11 @@ void InjectDeleted(
 		return;
 	}
 	const auto peer = history->peer;
-	const auto i = state.deleted.find(PeerKey(peer));
+	const auto peerKey = PeerKey(peer);
+	if (!IsTracked(peer)) {
+		return;
+	}
+	const auto i = state.deleted.find(peerKey);
 	if (i == end(state.deleted) || i->second.empty()) {
 		return;
 	}
@@ -975,6 +1043,10 @@ void InjectDeleted(
 		; ++j) {
 		if (present.contains(j->first)
 			|| history->owner().message(peer, MsgId(j->first))) {
+			continue;
+		}
+		// Saved before the wipe: it must not come back.
+		if (IsClearedSince(state, peerKey, j->second.deletedAt)) {
 			continue;
 		}
 		auto message = ParseMessage(j->second.raw);
@@ -1110,9 +1182,12 @@ void ForgetPeer(not_null<PeerData*> peer) {
 	if (changed) {
 		Save();
 	}
-	if (state.deleted.erase(PeerKey(peer))) {
+	if (state.deleted.erase(PeerKey(peer)) > 0) {
 		SaveDeleted();
 	}
+	state.cleared[PeerKey(peer)] = base::unixtime::now();
+	Save();
+	FlushWrites(false);
 }
 
 int64 SavedSize(not_null<PeerData*> peer) {
@@ -1166,7 +1241,6 @@ void ClearPeer(not_null<PeerData*> peer) {
 		}
 	}
 	ForgetPeer(peer);
-	FlushWrites();
 	auto toDestroy = std::vector<not_null<HistoryItem*>>();
 	for (const auto id : ids) {
 		if (const auto item = peer->owner().message(peer, id)) {
@@ -1176,6 +1250,17 @@ void ClearPeer(not_null<PeerData*> peer) {
 	for (const auto &item : toDestroy) {
 		item->destroy();
 	}
+	// KeepHistory may have re-saved copies during the destroys; wipe them
+	// again before the final flush.
+	state.deleted.erase(PeerKey(peer));
+	for (auto i = begin(state.kept); i != end(state.kept);) {
+		if (i->startsWith(prefix)) {
+			i = state.kept.erase(i);
+		} else {
+			++i;
+		}
+	}
+	FlushWrites(false);
 }
 
 void ClearAll() {
@@ -1187,9 +1272,17 @@ void ClearAll() {
 	state.rawOrder.clear();
 	state.rawPeers.clear();
 	state.rawDirty = true;
+	for (const auto &[index, account] : Core::App().domain().accounts()) {
+		if (!account->sessionExists()) {
+			continue;
+		}
+		state.cleared[
+			SelfClearedKey(uint64(account->session().userId().bare))
+		] = base::unixtime::now();
+	}
 	Save();
 	SaveDeleted();
-	FlushWrites();
+	FlushWrites(false);
 	for (const auto &[index, account] : Core::App().domain().accounts()) {
 		if (!account->sessionExists()) {
 			continue;
@@ -1215,6 +1308,13 @@ void ClearAll() {
 			item->destroy();
 		}
 	}
+	state.deleted.clear();
+	state.kept.clear();
+	state.raw.clear();
+	state.rawOrder.clear();
+	state.rawPeers.clear();
+	state.rawDirty = true;
+	FlushWrites(false);
 }
 
 [[nodiscard]] QString PeerName(not_null<PeerData*> peer) {

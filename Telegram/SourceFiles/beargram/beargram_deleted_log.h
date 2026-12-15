@@ -43,6 +43,9 @@ enum class LogMode {
 
 [[nodiscard]] bool IsTracked(not_null<PeerData*> peer);
 [[nodiscard]] LogMode ModeFor(not_null<PeerData*> peer);
+// Turns logging for the chat on or off (per-chat switch). Also removes the
+// wipe mark of ClearPeer / ClearAll for this chat, so new deletions can be
+// saved again after a cleanup.
 bool ToggleTracked(not_null<PeerData*> peer);
 
 // Returns true if the item is kept (then it must not be destroyed).
@@ -79,6 +82,9 @@ void RememberRaw(not_null<PeerData*> peer, const MTPMessage &message);
 // Adds the saved deleted messages that belong to the range of this slice.
 // older == true for History::addOlderSlice, false for addNewerSlice.
 // Must be called before the slice is added to the history.
+// Never restores copies of chats that are not tracked right now or whose
+// copies were saved before ClearPeer / ClearAll wiped them, so cleanup
+// survives restarts and the per-chat switch stops restoring.
 void InjectDeleted(
 	not_null<History*> history,
 	QVector<MTPMessage> &slice,
@@ -100,10 +106,17 @@ void ForgetPeer(not_null<PeerData*> peer);
 [[nodiscard]] bool HasExportData(not_null<PeerData*> peer);
 
 // "Очистить сохранённое" in the chat menu: everything saved for this chat
-// is erased and its kept deleted messages disappear from it.
+// is erased, its kept deleted messages disappear from it and a persisted
+// wipe mark (the time of the cleanup) blocks every saved copy made before
+// it from coming back after a restart, so cleanup survives even a lost
+// background write. Logging can be turned on again with ToggleTracked.
+// The files are flushed to disk synchronously, so cleanup cannot be lost
+// to a pending background write.
 void ClearPeer(not_null<PeerData*> peer);
 
-// Destroys all kept deleted messages and erases the edit history.
+// Destroys all kept deleted messages and erases the edit history. Like
+// ClearPeer, but the wipe mark covers every chat of every account (stored
+// as bare "<self>:" keys) and every raw copy is dropped too.
 void ClearAll();
 
 // Serializes everything saved for one chat (deleted copies and edit
