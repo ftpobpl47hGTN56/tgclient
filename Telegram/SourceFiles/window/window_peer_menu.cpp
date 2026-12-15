@@ -2180,31 +2180,47 @@ void FillBearGramSelectionMenu(
 	addAction({
 		.text = u"Покинуть / удалить"_q + suffix,
 		.handler = [=] {
-			controller->show(Ui::MakeConfirmBox({
-				.text = u"Покинуть выделенные каналы и группы и удалить "
-					"выделенные переписки (%1)? Свои каналы и группы "
-					"остаются, их удаляют из профиля."_q.arg(Count()),
-				.confirmed = [=](Fn<void()> close) {
-					for (const auto history : List()) {
-						const auto peer = history->peer;
-						auto &api = peer->session().api();
-						if (const auto channel = peer->asChannel()) {
-							if (channel->amIn() && !channel->amCreator()) {
-								api.leaveChannel(channel);
+			controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+				const auto revokeBox = std::make_shared<
+					base::weak_qptr<Ui::Checkbox>>();
+				Ui::ConfirmBox(box, {
+					.text = u"Покинуть выделенные каналы и группы и удалить "
+						"выделенные переписки (%1)? Без галочки удаляется "
+						"только у вас."_q.arg(Count()),
+					.confirmed = [=](Fn<void()> close) {
+						const auto revoke = *revokeBox
+							&& (*revokeBox)->checked();
+						for (const auto history : List()) {
+							const auto peer = history->peer;
+							auto &api = peer->session().api();
+							if (const auto channel = peer->asChannel()) {
+								if (channel->amCreator()) {
+									if (revoke) {
+										api.deleteConversation(peer, true);
+									}
+								} else if (channel->amIn()) {
+									api.leaveChannel(channel);
+								}
+							} else if (const auto chat = peer->asChat()) {
+								if (revoke || !chat->amCreator()) {
+									api.deleteConversation(peer, revoke);
+								}
+							} else if (!peer->isSelf()) {
+								api.deleteConversation(peer, revoke);
 							}
-						} else if (const auto chat = peer->asChat()) {
-							if (!chat->amCreator()) {
-								api.deleteConversation(peer, false);
-							}
-						} else if (!peer->isSelf()) {
-							api.deleteConversation(peer, false);
 						}
-					}
-					Clear();
-					close();
-				},
-				.confirmText = u"Покинуть / удалить"_q,
-				.confirmStyle = &st::attentionBoxButton,
+						Clear();
+						close();
+					},
+					.confirmText = u"Покинуть / удалить"_q,
+					.confirmStyle = &st::attentionBoxButton,
+				});
+				*revokeBox = box->addRow(object_ptr<Ui::Checkbox>(
+					box,
+					u"Удалить у обоих (включая свои каналы и группы)"_q,
+					true,
+					st::defaultBoxCheckbox));
+				box->addSkip(st::boxLittleSkip);
 			}));
 		},
 		.icon = &st::menuIconDeleteAttention,
